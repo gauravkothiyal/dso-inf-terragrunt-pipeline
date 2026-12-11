@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One plan group (account x tier): plan -> digest -> policy -> sealed bundle in S3; stages the review input.
+# One plan group (account x tier): plan -> digest -> sealed bundle; hands plan JSON to the opa and checkov jobs.
 # Env: GROUP (matrix JSON), DETECT_JSON, MODE, ACTION.
 set -euo pipefail
 source "${PIPELINE_ROOT:?}/scripts/lib/log.sh"
@@ -10,9 +10,10 @@ OUT="${RUNNER_TEMP:?}/tg"
 PLANS="${OUT}/plans"
 JSONS="${OUT}/plans-json"
 UNITS_OUT="${OUT}/units"
-mkdir -p "${PLANS}" "${JSONS}" "${UNITS_OUT}"
-# Plan JSON holds decrypted SOPS values: it never leaves this job, and self-hosted runners keep their disk.
-trap 'rm -rf "${JSONS}" "${OUT}/render-raw.json"' EXIT
+WORK="${OUT}/work"
+mkdir -p "${PLANS}" "${JSONS}" "${UNITS_OUT}" "${WORK}/inputs"
+# Plan JSON holds decrypted SOPS values: it only leaves this job as a KMS-encrypted hand-off, and is wiped here.
+trap 'rm -rf "${JSONS}" "${WORK}" "${OUT}/render-raw.json"' EXIT
 
 printf '%s' "${GROUP:?}" > "${OUT}/group.json"
 printf '%s' "${DETECT_JSON:?}" > "${OUT}/detect.json"
@@ -47,7 +48,7 @@ group_end
 
 find_one() { find "$1" -type f -name "$2" 2>/dev/null | head -1; }
 
-# ── per unit: digest, rendered config, policy ────────────────────────────────
+# ── per unit: digest, rendered config, policy input ─────────────────────────
 MANIFEST_UNITS='[]'
 ANY_CHANGES=false
 for u in "${UNITS[@]}"; do
@@ -79,8 +80,7 @@ for u in "${UNITS[@]}"; do
       unit: {path: $path, tier: $tier, config: $cfg[0]},
       plan: $plan[0],
       context: {mode: $mode, action: $action, destroy: ($action == "destroy")}
-    }' > "${JSONS}/${rel//\//_}-input.json"
-  bash "${PIPELINE_ROOT}/scripts/policy.sh" "${JSONS}/${rel//\//_}-input.json" "${udir}/policy.json" "${u}"
+    }' > "${WORK}/inputs/${rel//\//_}.json"
 
   changed="$(jq -r 'if .no_changes then "false" else "true" end' "${udir}/digest.json")"
   [ "${changed}" = "true" ] && ANY_CHANGES=true
@@ -90,33 +90,23 @@ for u in "${UNITS[@]}"; do
       '. + [{unit:$u, rel:$rel, plan_file:$f, plan_sha256:$sha, has_changes:$ch, counts:$d[0].counts}]' <<<"${MANIFEST_UNITS}")"
 done
 
-find "${UNITS_OUT}" -name policy.json -exec cat {} + \
-  | jq -s '{deny: (map(.deny) | add // []), warn: (map(.warn) | add // []), exempted: (map(.exempted) | add // [])}' > "${OUT}/policy.json"
-DENY="$(jq '.deny | length' "${OUT}/policy.json")"
+# ── hand-off: policy inputs (carry the raw plan, so KMS-encrypted S3 only) ───
+put_work "${WORK}" "${GID}" work
+rm -rf "${WORK}" "${JSONS}"
 
 # ── summary ──────────────────────────────────────────────────────────────────
 REPORT="${OUT}/report.md"
 {
   echo "## Plan — \`${GID}\`"
   echo ""
-  echo "| Unit | + | ~ | − | ± replace | Policy |"
-  echo "|---|---|---|---|---|---|"
+  echo "| Unit | + | ~ | − | ± replace |"
+  echo "|---|---|---|---|---|"
   for u in "${UNITS[@]}"; do
-    rel="${u#aws/${ACCOUNT}/}"
-    d="${UNITS_OUT}/${rel}/digest.json"; p="${UNITS_OUT}/${rel}/policy.json"
-    printf '| `%s` | %s | %s | %s | %s | %s |\n' "${u}" \
-      "$(jq .counts.create "${d}")" "$(jq .counts.update "${d}")" "$(jq .counts.delete "${d}")" "$(jq .counts.replace "${d}")" \
-      "$(jq -r 'if (.deny|length) > 0 then "❌ \(.deny|length) deny" elif (.warn|length) > 0 then "⚠ \(.warn|length) warn" else "✅" end' "${p}")"
+    d="${UNITS_OUT}/${u#aws/${ACCOUNT}/}/digest.json"
+    printf '| `%s` | %s | %s | %s | %s |\n' "${u}" \
+      "$(jq .counts.create "${d}")" "$(jq .counts.update "${d}")" "$(jq .counts.delete "${d}")" "$(jq .counts.replace "${d}")"
   done
   echo ""
-  if [ "${DENY}" -gt 0 ]; then
-    echo "**Policy denials (blocking)**"; echo ""
-    jq -r '.deny[] | "- `\(.rule)` \(.msg)"' "${OUT}/policy.json"; echo ""
-  fi
-  if [ "$(jq '.warn | length' "${OUT}/policy.json")" -gt 0 ]; then
-    echo "<details><summary>Policy warnings ($(jq '.warn | length' "${OUT}/policy.json"))</summary>"; echo ""
-    jq -r '.warn[] | "- `\(.rule)` \(.msg)"' "${OUT}/policy.json"; echo ""; echo "</details>"; echo ""
-  fi
   # Dependents are planned against current outputs; if this group changes outputs they need a run after deploy.
   DEPENDENTS="$(jq -r '[.units[] | select(.reasons | index("dependent")) | .path] | join(", ")' "${OUT}/detect.json")"
   if [ -n "${DEPENDENTS}" ]; then
@@ -136,28 +126,19 @@ REPORT="${OUT}/report.md"
   echo ""; echo "</details>"; echo ""
 } > "${REPORT}"
 
-# ── stage the Claude review input for the review job ────────────────────────
-# Only redacted digests, scrubbed config and policy results leave this job; the raw plan JSON never does.
-REVIEW_STAGED=false
-if [ "$(cfg '.assessment.enabled')" = "true" ] && cfg '.assessment.run_on[]' | grep -qx "${MODE}" && [ "${ANY_CHANGES}" = "true" ]; then
-  rm -rf "${JSONS}"
-  REVIEW="${OUT}/review"
-  mkdir -p "${REVIEW}/units"
-  cp "${OUT}/group.json" "${OUT}/detect.json" "${OUT}/policy.json" "${OUT}/commits.txt" "${REPORT}" "${REVIEW}/"
-  # units/<path relative to aws/<account>>/{digest,config,policy}.json, as system.md describes.
-  (cd "${UNITS_OUT}" && find . \( -name digest.json -o -name config.json -o -name policy.json \) -exec cp --parents {} "${REVIEW}/units/" \;)
-  tar -C "${REVIEW}" -czf "${OUT}/review.tar.gz" .
-  aws s3 cp "${OUT}/review.tar.gz" "$(review_input_uri "${GID}")" --region "$(cfg '.artifacts.region')" \
-    --sse aws:kms --sse-kms-key-id "$(cfg '.artifacts.kms_key_id')" --only-show-errors
-  rm -f "${OUT}/review.tar.gz"
-  REVIEW_STAGED=true
-  echo "" >> "${REPORT}"
-  echo "_Claude review: running in the **review** job; this comment updates when it finishes._" >> "${REPORT}"
-fi
 summary_file "${REPORT}"
 
+# ── hand-off: redacted review input (report, digests, scrubbed config) ──────
+REVIEW="${OUT}/review"
+mkdir -p "${REVIEW}/units/aws/${ACCOUNT}"
+cp "${OUT}/group.json" "${OUT}/detect.json" "${OUT}/commits.txt" "${REPORT}" "${REVIEW}/"
+# units/<full unit path, e.g. aws/acct/us-east-1/dev/queue>/{digest,config}.json, as system.md describes.
+(cd "${UNITS_OUT}" && find . \( -name digest.json -o -name config.json \) -exec cp --parents {} "${REVIEW}/units/aws/${ACCOUNT}/" \;)
+put_work "${REVIEW}" "${GID}" review
+
 # ── seal the bundle for the deploy job ───────────────────────────────────────
-if [ "${MODE}" != "pr" ] && [ "${ACTION}" != "plan" ] && [ "${DENY}" -eq 0 ]; then
+# Sealed whatever opa/checkov find: the gate job only lets a deploy start when they passed.
+if [ "${MODE}" != "pr" ] && [ "${ACTION}" != "plan" ]; then
   jq -n --arg g "${GID}" --arg sha "$(git rev-parse HEAD)" --argjson units "${MANIFEST_UNITS}" \
         --argjson created "$(date -u +%s)" --arg action "${ACTION}" \
         '{group:$g, head_sha:$sha, action:$action, created_epoch:$created, units:$units}' > "${PLANS}/manifest.json"
@@ -183,7 +164,6 @@ fi
 bash "${PIPELINE_ROOT}/scripts/evidence.sh" plan "${GID}" || log_warn "plan evidence upload failed"
 
 if [ "${MODE}" = "pr" ] && [ -n "${PR_NUMBER:-}" ]; then
-  bash "${PIPELINE_ROOT}/scripts/pr-comment.sh" "${PR_NUMBER}" "tg-pipeline:${GID}" "${REPORT}" || log_warn "could not post the PR comment"
+  { cat "${REPORT}"; echo ""; echo "_OPA, checkov and the Claude review are running; this comment updates when they finish._"; } > "${OUT}/comment.md"
+  bash "${PIPELINE_ROOT}/scripts/pr-comment.sh" "${PR_NUMBER}" "tg-pipeline:${GID}" "${OUT}/comment.md" || log_warn "could not post the PR comment"
 fi
-
-[ "${DENY}" -eq 0 ] || die "${DENY} policy denial(s) in ${GID}"

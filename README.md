@@ -23,9 +23,9 @@ come from Terragrunt and GitHub Enterprise:
 ## What a run does
 
 ```
-         ┌─ fmt ───────┐
-changes ─┼─ secrets ───┼─ resolve ─ plan ─ review ─ gate ─ deploy ─ finalize
-         └─ preflight ─┘
+         ┌─ fmt ───────┐                 ┌─ opa ─────┐
+changes ─┼─ secrets ───┼─ resolve ─ plan ┼─ checkov ─┼─ review ─ gate ─ deploy ─ finalize
+         └─ preflight ─┘                 └───────────┘
 ```
 
 1. **changes** fixes the base and head commits every later job works from (PR base, the deploy marker, or the
@@ -46,14 +46,20 @@ changes ─┼─ secrets ───┼─ resolve ─ plan ─ review ─ gate �
    - **Dependents that weren't edited** are planned in the same run against current outputs, and terragrunt
      applies them in dependency order. If the dependency's plan changes outputs, the report says to re-run
      the dependents with a dispatch after it deploys.
+   - **The Claude review does the judgment calls.** The graph decides which units run. Claude checks which
+     dependents actually use the changed outputs, looks for coupling the graph can't see (lookups by name or
+     tag, hardcoded ARNs, SSM parameters), and lists the exact units to re-plan, with the dispatch command.
 4. **plan**: one matrix leg per account × tier group. Each leg:
    - runs `terragrunt run --all --queue-strict-include ... -- plan`
    - writes a redacted digest per unit and renders its config (module source, dependency mocks, tags)
-   - evaluates OPA per unit
-   - posts the report to the job summary (and to the PR)
+   - hands each unit's plan JSON to the next jobs through KMS-encrypted S3 (`work/`, expires in 7 days)
    - seals plans and provider locks into an S3 bundle, and outputs the bundle's sha256
-5. **review**: headless, read-only Claude Code over each group's redacted digest, config and policy results.
-   It adds its assessment to the summary and updates the PR comment. Only `assessment.block_on` makes it fail.
+5. **opa**, **checkov** and **review**, per group:
+   - **opa** runs the platform policy bundle against each unit's plan. Any deny fails it, and the deploy.
+   - **checkov** runs its `terraform_plan` checks. Findings are warnings until `checkov.enforce: true`.
+   - **review** waits for both, runs headless read-only Claude Code over the redacted digest, config, OPA and
+     checkov results, then writes the report to the summary and the PR. It runs even when opa failed, so the
+     denials reach the PR. Only `assessment.block_on` makes it fail.
 6. **gate** drops groups with no changes, so nobody is asked to approve a no-op.
 7. **deploy** waits on the tier's GitHub Environment. After approval it:
    - downloads the bundle and checks its digest, its commit, its age and every plan file's hash
@@ -161,7 +167,7 @@ How it's contained:
      - `tg-selfserve` (deploy branch `main`)
      - `tg-protected` and `tg-platform` (DevOps reviewers, prevent self-review, deploy branch `main`, no admin bypass)
    - add a branch ruleset on `main`: PR required, CODEOWNERS review, and these checks required:
-     `terragrunt / fmt`, `terragrunt / secrets`, `terragrunt / preflight`, `terragrunt / resolve`
+     `terragrunt / fmt`, `terragrunt / secrets`, `terragrunt / preflight`, `terragrunt / resolve`, `terragrunt / opa`
 5. **Pin actions**: replace `actions/checkout@v4` with the commit SHA available on your GHES instance.
 6. **Caller workflow**: copy `consumer/.github/workflows/terragrunt.yml` (PR, push to `main`, and a
    `workflow_dispatch` for platform-team runs by unit).

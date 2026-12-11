@@ -14,8 +14,24 @@ changed_files() {
   git diff --name-only --diff-filter=ACMR "${BASE_SHA}" "${HEAD_SHA:?}"
 }
 
-# Where the plan job leaves one group's redacted review input for the review job of the same run.
-review_input_uri() {
-  printf 's3://%s/%s/runs/%s/%s.tar.gz' "$(cfg '.artifacts.bucket')" \
-    "$(expand "$(cfg '.artifacts.reviews_prefix')" "repository=${GITHUB_REPOSITORY//\//-}")" "${GITHUB_RUN_ID:?}" "${1:?}"
+# Hand-off objects between jobs of this run: work_uri <group> <kind> (work = plan JSON, review, policy, checkov).
+work_uri() {
+  printf 's3://%s/%s/%s-%s.tar.gz' "$(cfg '.artifacts.bucket')" \
+    "$(expand "$(cfg '.artifacts.work_prefix')" "repository=${GITHUB_REPOSITORY//\//-}" "run_id=${GITHUB_RUN_ID:?}")" "${1:?}" "${2:?}"
+}
+
+# put_work <dir> <group> <kind> / get_work <group> <kind> <dir>: tar a directory to or from work_uri, SSE-KMS.
+put_work() {
+  local tmp; tmp="$(mktemp)"
+  tar -C "${1:?}" -czf "${tmp}" .
+  aws s3 cp "${tmp}" "$(work_uri "$2" "$3")" --region "$(cfg '.artifacts.region')" \
+    --sse aws:kms --sse-kms-key-id "$(cfg '.artifacts.kms_key_id')" --only-show-errors
+  rm -f "${tmp}"
+}
+get_work() {
+  local tmp; tmp="$(mktemp)"
+  aws s3 cp "$(work_uri "$1" "$2")" "${tmp}" --region "$(cfg '.artifacts.region')" --only-show-errors 2>/dev/null \
+    || { rm -f "${tmp}"; return 1; }
+  mkdir -p "${3:?}" && tar -C "$3" -xzf "${tmp}"
+  rm -f "${tmp}"
 }

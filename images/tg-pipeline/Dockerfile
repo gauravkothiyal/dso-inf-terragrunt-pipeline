@@ -11,6 +11,7 @@ ARG TERRAGRUNT_VERSION=1.1.2
 ARG SOPS_VERSION=3.13.3
 ARG OPA_VERSION=1.4.2
 ARG GITLEAKS_VERSION=8.30.1
+ARG CHECKOV_VERSION=3.4.14
 ARG CLAUDE_CODE_VERSION=2.1.332
 ARG NODE_MAJOR=22
 ARG TARGETARCH=amd64
@@ -64,6 +65,11 @@ ENV DISABLE_UPDATES=1 \
     TF_INPUT=0
 
 RUN pip install --no-cache-dir pyyaml==6.0.2
+# checkov in its own venv so its pinned dependencies never touch the pipeline scripts' Python.
+RUN python3 -m venv /opt/checkov \
+ && /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}" \
+ && ln -s /opt/checkov/bin/checkov /usr/local/bin/checkov \
+ && checkov --version
 
 RUN terraform version && terragrunt --version && sops --version && opa version && aws --version \
  && claude --version && python3 -c 'import yaml'

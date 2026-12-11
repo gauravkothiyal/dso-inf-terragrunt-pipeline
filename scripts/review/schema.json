@@ -1,7 +1,8 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["risk", "recommendation", "summary", "units", "dependency_impact", "policy_commentary",
+  "required": ["risk", "recommendation", "summary", "units", "dependency_impact", "rerun_after_deploy",
+               "undeclared_dependencies", "policy_commentary",
                "checks_before_apply", "intent_mismatch", "files_read"],
   "properties": {
     "risk": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
@@ -22,6 +23,16 @@
       }
     },
     "dependency_impact": {"type": "array", "items": {"type": "string"}},
+    "rerun_after_deploy": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["unit", "why"],
+        "properties": {"unit": {"type": "string"}, "why": {"type": "string"}}
+      }
+    },
+    "undeclared_dependencies": {"type": "array", "items": {"type": "string"}},
     "policy_commentary": {"type": "array", "items": {"type": "string"}},
     "checks_before_apply": {"type": "array", "items": {"type": "string"}},
     "intent_mismatch": {"type": "array", "items": {"type": "string"}},

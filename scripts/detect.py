@@ -297,6 +297,7 @@ def cmd_plan(args, cfg):
                           f"then {u}, so its plan sees the new outputs.")
 
     ranks = {n: t["rank"] for n, t in cfg["tiers"].items()}
+    rdeps = reverse(deps)
     unit_docs = []
     for u in sorted(selected):
         parts = u.split("/")
@@ -312,6 +313,9 @@ def cmd_plan(args, cfg):
             "path": u, "account": account, "region": parts[2], "environment": parts[3],
             "module": "/".join(parts[4:]), "tier": tier,
             "reasons": sorted(reasons[u]),
+            # Direct edges from the graph, for the Claude review's dependency analysis.
+            "depends_on": sorted(d for d in deps.get(u, ()) if d in units),
+            "dependents": sorted(d for d in rdeps.get(u, ()) if d in units),
         })
 
     by_group = defaultdict(list)

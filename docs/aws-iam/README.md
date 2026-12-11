@@ -7,8 +7,8 @@ deploy credentials.
 
 | Role | GitHub Environment | Used by | Can do |
 |---|---|---|---|
-| `tg-pipeline-pr` | `tg-pr` | PR detect, plan, finalize | Read AWS, decrypt SOPS, read state, write `evidence/` |
-| `tg-pipeline-plan` | `tg-plan` (deploy branch `main` only) | main/dispatch detect, plan, finalize | As `pr`, plus write `plans/` and `markers/` |
+| `tg-pipeline-pr` | `tg-pr` | PR changes, preflight, resolve, plan, opa, checkov, review, finalize | Read AWS, decrypt SOPS, read state, write `evidence/`, `work/`, `reviews/` |
+| `tg-pipeline-plan` | `tg-plan` (deploy branch `main` only) | The same jobs on main/dispatch | As `pr`, plus write `plans/` and `markers/` |
 | `tg-pipeline-selfserve` | `tg-selfserve` | deploy of dev/qa/stg groups | Change resources; write state only under `aws/*/dev/`, `aws/*/qa/`, `aws/*/stg/` |
 | `tg-pipeline-protected` | `tg-protected` | deploy of prod/nonprod/_global groups | Change resources; write any state key |
 | `tg-pipeline-platform` | `tg-platform` | deploy of devops and platform-file runs | Same as protected; separate so its use is visible |
@@ -110,7 +110,7 @@ The read on every key stays because dependencies are read from state (`TG_DEPEND
 `DeleteObject` covers the S3 lockfile (`use_lockfile = true`).
 
 **Pipeline bucket** (`veritext-tg-pipeline`, SSE-KMS with `alias/tg-pipeline`, versioning on, Object Lock in
-compliance mode on `evidence/` if audit needs immutability, lifecycle: `plans/` 7 days):
+compliance mode on `evidence/` if audit needs immutability, lifecycle: `plans/` and `work/` 7 days):
 
 | Prefix | pr | plan | selfserve / protected / platform |
 |---|---|---|---|
@@ -118,6 +118,10 @@ compliance mode on `evidence/` if audit needs immutability, lifecycle: `plans/` 
 | `evidence/` | Put | Put | Put |
 | `markers/` | — | Get, Put | — |
 | `reviews/` (Claude review cache) | Get, Put | Get, Put | — |
+| `work/` (plan JSON for the opa/checkov jobs, review input) | Get, Put | Get, Put | — |
+
+`work/` is separate from `plans/` on purpose: PR runs write there, and deploy roles can't read it, so nothing a
+PR writes can reach a deploy.
 
 Every role also needs `kms:GenerateDataKey` and `kms:Decrypt` on `alias/tg-pipeline`'s key, because each upload
 and download goes through SSE-KMS.

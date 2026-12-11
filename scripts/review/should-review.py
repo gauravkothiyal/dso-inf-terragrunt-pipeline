@@ -36,8 +36,9 @@ def main():
     h = hashlib.sha256()
     models = cfg.get("models", {}).get(cfg.get("provider", "bedrock"), {})
     h.update(models.get(group.get("tier"), models.get("protected", "")).encode())
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "system.md"), "rb") as fh:
-        h.update(fh.read())
+    for name in ("system.md", "schema.json"):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), "rb") as fh:
+            h.update(fh.read())
     for d in digests:
         h.update(json.dumps({k: d.get(k) for k in ("unit", "changes", "drift", "changed_outputs")}, sort_keys=True).encode())
     h.update(json.dumps({k: sorted(json.dumps(f, sort_keys=True) for f in policy.get(k, [])) for k in ("deny", "warn")},

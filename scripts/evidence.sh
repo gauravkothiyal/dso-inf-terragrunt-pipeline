@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes an audit record to the evidence bucket; usage: evidence.sh plan|deploy|run <group-id> [rc].
+# Writes an audit record to the evidence bucket; usage: evidence.sh plan|policy|checkov|review|deploy|run <group-id> [rc].
 # Only redacted material goes in (digests, policy results, assessment, manifest, approvals); never plan files.
 set -euo pipefail
 source "${PIPELINE_ROOT:?}/scripts/lib/log.sh"
@@ -16,6 +16,7 @@ copy "${OUT}/manifest.json" manifest.json
 copy "${OUT}/approvers.json" approvers.json
 copy "${OUT}/detect.json" detect.json
 copy "${OUT}/preflight.json" preflight.json
+copy "${OUT}/checkov.json" checkov.json
 if [ -d "${OUT}/units" ]; then
   mkdir -p "${STAGE}/units"
   (cd "${OUT}/units" && find . \( -name digest.json -o -name policy.json -o -name config.json \) -print0 | xargs -0 -I{} cp --parents {} "${STAGE}/units/" 2>/dev/null) || true

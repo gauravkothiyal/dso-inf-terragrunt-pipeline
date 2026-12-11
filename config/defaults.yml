@@ -63,6 +63,7 @@ artifacts:
   evidence_prefix: evidence/{repository}/{run_id}
   marker_key: markers/{repository}/{branch}.sha
   reviews_prefix: reviews/{repository}
+  work_prefix: work/{repository}/{run_id}
   kms_key_id: alias/tg-pipeline
 limits:
   max_units_per_run: 60
@@ -112,6 +113,10 @@ stateful_types:
 - aws_ecr_repository
 - aws_route53_zone
 - aws_eks_cluster
+checkov:
+  enabled: true
+  enforce: false
+  skip_checks: []
 assessment:
   enabled: true
   provider: anthropic

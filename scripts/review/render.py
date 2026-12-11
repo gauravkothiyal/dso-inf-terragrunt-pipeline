@@ -18,6 +18,12 @@ def render(r):
                        ("Plan vs. stated intent", "intent_mismatch"), ("Policy notes", "policy_commentary")):
         if r.get(key):
             lines += [f"**{title}**", ""] + [f"- {x}" for x in r[key]] + [""]
+    if r.get("undeclared_dependencies"):
+        lines += ["**Dependencies the graph doesn't know about**", ""] + [f"- {x}" for x in r["undeclared_dependencies"]] + [""]
+    if r.get("rerun_after_deploy"):
+        lines += ["**Re-plan after this deploy**", ""] + [f"- `{x['unit']}`: {x['why']}" for x in r["rerun_after_deploy"]]
+        units = ",".join(x["unit"] for x in r["rerun_after_deploy"])
+        lines += ["", f"Run: `gh workflow run terragrunt.yml -f action=apply -f units={units}`", ""]
     if r.get("units"):
         lines += ["<details><summary>Per unit</summary>", "", "| Unit | Risk | What changes | Concerns |", "|---|---|---|---|"]
         for u in r["units"]:

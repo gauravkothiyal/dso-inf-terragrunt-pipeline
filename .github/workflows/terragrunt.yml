@@ -2,15 +2,17 @@
 # Terragrunt pipeline for any repository laid out as aws/<account>/<region|_global>/<env>/<unit>.
 # Callers stay thin; everything that enforces lives here.
 #
-#            ┌─ fmt ───────┐
-#   changes ─┼─ secrets ───┼─ resolve ─ plan ─ review ─ gate ─ deploy ─ finalize
-#            └─ preflight ─┘
+#            ┌─ fmt ───────┐                 ┌─ opa ─────┐
+#   changes ─┼─ secrets ───┼─ resolve ─ plan ┼─ checkov ─┼─ review ─ gate ─ deploy ─ finalize
+#            └─ preflight ─┘                 └───────────┘
 #
 # changes   fixes base/head shas; the three checks run in parallel on the changed files, before anything is parsed.
 # resolve   runs `terragrunt dag graph` (only after preflight, since parsing evaluates HCL), adds dependents, sets tiers.
 #           A change that edits a unit and something it depends on is refused: split it into two PRs.
-# plan      one matrix leg per account x tier group: plan, OPA policy, sealed bundle in S3.
-# review    headless, read-only Claude Code over the redacted plan digest, config and policy results.
+# plan      one matrix leg per account x tier group: plan, redacted digest, sealed bundle in S3.
+# opa       platform policy bundle against each unit's plan; any deny blocks the deploy.
+# checkov   checkov's terraform_plan checks; warnings until checkov.enforce is on.
+# review    headless, read-only Claude Code over the redacted digest, config, OPA and checkov results; posts the report.
 # deploy    behind the GitHub Environment for the tier (tg-selfserve / tg-protected / tg-platform).
 #
 # Every job runs in the platform image (images/tg-pipeline). Bump its tag in the same commit as the @vX.Y.Z refs.
@@ -220,7 +222,7 @@ jobs:
           INCLUDE_DEPENDENTS: ${{ inputs.include_dependents }}
         run: bash "${PIPELINE_ROOT}/scripts/resolve.sh"
 
-  # ── plan + OPA, one leg per account x tier ─────────────────────────────────
+  # ── plan, one leg per account x tier ───────────────────────────────────────
   plan:
     needs: [changes, resolve]
     if: needs.resolve.outputs.any == 'true'
@@ -276,10 +278,70 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash "${PIPELINE_ROOT}/scripts/tg-plan.sh"
 
-  # ── Claude review of each group ────────────────────────────────────────────
-  review:
+  # ── OPA platform rules against each group's plan ──────────────────────────────
+  opa:
     needs: [changes, resolve, plan]
     if: needs.resolve.outputs.any == 'true'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
+    timeout-minutes: 20
+    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.changes.outputs.head_sha }}
+          persist-credentials: false
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ matrix.plan_role }}
+          tools: "false"
+      - shell: bash
+        env:
+          GROUP: ${{ toJSON(matrix) }}
+          MODE: ${{ needs.changes.outputs.mode }}
+        run: bash "${PIPELINE_ROOT}/scripts/opa.sh"
+
+  # ── checkov against each group's plan (audit unless checkov.enforce) ──────────
+  checkov:
+    needs: [changes, resolve, plan]
+    if: needs.resolve.outputs.any == 'true'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
+    timeout-minutes: 20
+    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.changes.outputs.head_sha }}
+          persist-credentials: false
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ matrix.plan_role }}
+          tools: "false"
+      - shell: bash
+        env:
+          GROUP: ${{ toJSON(matrix) }}
+          MODE: ${{ needs.changes.outputs.mode }}
+        run: bash "${PIPELINE_ROOT}/scripts/checkov.sh"
+
+  # ── Claude review + final report; runs even when opa failed, so denials reach the PR ──
+  review:
+    needs: [changes, resolve, plan, opa, checkov]
+    if: always() && needs.plan.result == 'success'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
       image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
@@ -311,7 +373,7 @@ jobs:
 
   # ── only groups whose plan has changes reach a deploy job ──────────────────
   gate:
-    needs: [changes, resolve, plan, review]
+    needs: [changes, resolve, plan, opa, checkov, review]
     if: needs.changes.outputs.mode != 'pr' && needs.changes.outputs.action != 'plan' && needs.resolve.outputs.any == 'true'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
@@ -372,7 +434,7 @@ jobs:
 
   # ── record the run, advance the deploy marker ──────────────────────────────
   finalize:
-    needs: [changes, fmt, secrets, preflight, resolve, plan, review, gate, deploy]
+    needs: [changes, fmt, secrets, preflight, resolve, plan, opa, checkov, review, gate, deploy]
     if: always() && needs.changes.result != 'skipped'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
@@ -402,5 +464,6 @@ jobs:
             {"changes":"${{ needs.changes.result }}","fmt":"${{ needs.fmt.result }}",
              "secrets":"${{ needs.secrets.result }}","preflight":"${{ needs.preflight.result }}",
              "resolve":"${{ needs.resolve.result }}","plan":"${{ needs.plan.result }}",
+             "opa":"${{ needs.opa.result }}","checkov":"${{ needs.checkov.result }}",
              "review":"${{ needs.review.result }}","gate":"${{ needs.gate.result }}","deploy":"${{ needs.deploy.result }}"}
         run: bash "${PIPELINE_ROOT}/scripts/finalize.sh"

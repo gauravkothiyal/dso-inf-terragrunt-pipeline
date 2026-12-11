@@ -125,6 +125,9 @@ class DetectTest(unittest.TestCase):
         api = self.units_by(doc)["aws/veritext/us-east-2/stg/partner-best-match/api"]
         self.assertIn("dependent", api["reasons"])
         self.assertEqual(doc["errors"], [])
+        self.assertIn("aws/veritext/us-east-2/stg/partner-best-match/db", api["depends_on"])
+        db = self.units_by(doc)["aws/veritext/us-east-2/stg/partner-best-match/db"]
+        self.assertIn(api["path"], db["dependents"])
         group = [g for g in doc["groups"] if api["path"] in g["units"]][0]
         self.assertIn("aws/veritext/us-east-2/stg/partner-best-match/db", group["units"])
 
