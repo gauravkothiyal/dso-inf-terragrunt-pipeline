@@ -41,7 +41,7 @@ jobs:
   detect:
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 20
     environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
     permissions:
@@ -113,7 +113,7 @@ jobs:
     if: needs.detect.outputs.has_w0 == 'true'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 60
     environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
     permissions:
@@ -166,7 +166,7 @@ jobs:
     if: needs.detect.outputs.mode != 'pr' && needs.detect.outputs.action != 'plan'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 5
     permissions: {}
     outputs:
@@ -191,7 +191,7 @@ jobs:
     if: needs.gate-w0.outputs.any == 'true'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 180
     environment: ${{ matrix.github_environment }}
     concurrency:
@@ -228,7 +228,7 @@ jobs:
       && needs.gate-w0.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.deploy-w0.result)
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 60
     environment: tg-plan
     permissions:
@@ -281,7 +281,7 @@ jobs:
     if: always() && needs.plan-w1.result == 'success'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 5
     permissions: {}
     outputs:
@@ -304,7 +304,7 @@ jobs:
     if: always() && needs.gate-w1.outputs.any == 'true'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 180
     environment: ${{ matrix.github_environment }}
     concurrency:
@@ -341,7 +341,7 @@ jobs:
       && needs.gate-w1.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.deploy-w1.result)
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 60
     environment: tg-plan
     permissions:
@@ -394,7 +394,7 @@ jobs:
     if: always() && needs.plan-w2.result == 'success'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 5
     permissions: {}
     outputs:
@@ -417,7 +417,7 @@ jobs:
     if: always() && needs.gate-w2.outputs.any == 'true'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 180
     environment: ${{ matrix.github_environment }}
     concurrency:
@@ -452,7 +452,7 @@ jobs:
     if: always() && needs.detect.result != 'skipped'
     runs-on: ${{ fromJSON(inputs.runner) }}
     container:
-      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     timeout-minutes: 10
     environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
     permissions:

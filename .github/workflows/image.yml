@@ -19,12 +19,12 @@ jobs:
           persist-credentials: false
       - shell: bash
         env:
-          IMAGE: ghcr.io/gauravkothiyal/tg-pipeline
+          IMAGE: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
           printf '%s' "${GH_TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
-          docker build -t "${IMAGE}:main" -t "${IMAGE}:${GITHUB_SHA::12}" images/tg-pipeline
+          docker build --label "org.opencontainers.image.source=https://github.com/gauravkothiyal/dso-inf-terragrunt-pipeline" -t "${IMAGE}:main" -t "${IMAGE}:${GITHUB_SHA::12}" images/tg-pipeline
           docker push "${IMAGE}:main"
           docker push "${IMAGE}:${GITHUB_SHA::12}"
