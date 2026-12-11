@@ -11,7 +11,7 @@ def cell(text):
 
 
 def render(r):
-    lines = [f"### Claude review — `{r['group']}`", "",
+    lines = ["### 5. Claude review", "",
              f"{ICON.get(r['risk'], '')} **Risk: {r['risk']}** · recommendation: `{r['recommendation']}`", "",
              r["summary"], ""]
     for title, key in (("Dependency impact", "dependency_impact"), ("Check before approving", "checks_before_apply"),
@@ -22,8 +22,7 @@ def render(r):
         lines += ["**Dependencies the graph doesn't know about**", ""] + [f"- {x}" for x in r["undeclared_dependencies"]] + [""]
     if r.get("rerun_after_deploy"):
         lines += ["**Re-plan after this deploy**", ""] + [f"- `{x['unit']}`: {x['why']}" for x in r["rerun_after_deploy"]]
-        units = ",".join(x["unit"] for x in r["rerun_after_deploy"])
-        lines += ["", f"Run: `gh workflow run terragrunt.yml -f action=apply -f units={units}`", ""]
+        lines += [""]
     if r.get("units"):
         lines += ["<details><summary>Per unit</summary>", "", "| Unit | Risk | What changes | Concerns |", "|---|---|---|---|"]
         for u in r["units"]:
@@ -33,10 +32,7 @@ def render(r):
     if r.get("files_read"):
         lines += [f"<details><summary>Files Claude read ({len(r['files_read'])})</summary>", ""]
         lines += [f"- `{f}`" for f in r["files_read"][:100]] + ["", "</details>", ""]
-    if r.get("cached"):
-        lines.append("_Reused from an earlier review of this identical plan._")
-    lines.append(f"_Advisory: Claude Code ({r.get('model') or 'Bedrock'}), read-only, {r.get('turns', '?')} turns, "
-                 f"{r.get('denied_tool_calls', 0)} blocked tool calls. OPA results are the enforced gate._")
+    lines.append(f"_Advisory: Claude Code, read-only, {r.get('turns', '?')} turns. OPA is the enforced check._")
     return "\n".join(lines) + "\n"
 
 

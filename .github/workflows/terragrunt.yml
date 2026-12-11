@@ -1,469 +1,136 @@
----
-# Terragrunt pipeline for any repository laid out as aws/<account>/<region|_global>/<env>/<unit>.
-# Callers stay thin; everything that enforces lives here.
-#
-#            ┌─ fmt ───────┐                 ┌─ opa ─────┐
-#   changes ─┼─ secrets ───┼─ resolve ─ plan ┼─ checkov ─┼─ review ─ gate ─ deploy ─ finalize
-#            └─ preflight ─┘                 └───────────┘
-#
-# changes   fixes base/head shas; the three checks run in parallel on the changed files, before anything is parsed.
-# resolve   runs `terragrunt dag graph` (only after preflight, since parsing evaluates HCL), adds dependents, sets tiers.
-#           A change that edits a unit and something it depends on is refused: split it into two PRs.
-# plan      one matrix leg per account x tier group: plan, redacted digest, sealed bundle in S3.
-# opa       platform policy bundle against each unit's plan; any deny blocks the deploy.
-# checkov   checkov's terraform_plan checks; warnings until checkov.enforce is on.
-# review    headless, read-only Claude Code over the redacted digest, config, OPA and checkov results; posts the report.
-# deploy    behind the GitHub Environment for the tier (tg-selfserve / tg-protected / tg-platform).
-#
-# Every job runs in the platform image (images/tg-pipeline). Bump its tag in the same commit as the @vX.Y.Z refs.
-# Trust: AWS roles only trust tokens whose job_workflow_ref is THIS file at a release tag (docs/aws-iam).
+# Terragrunt pipeline. A PR shows two checks, neither required: plan and claude review.
+#   plan:          what changed -> Claude dependency check -> terragrunt plan -> OPA
+#   claude review: Claude reads the plan, the OPA results and the code, and posts its assessment on the PR
+#   apply:         push to main only: approval (GitHub Environment tg-protected) -> apply the saved plans
+# Nothing is stored outside Terraform state; files pass between jobs as 1-day run artifacts.
 name: terragrunt
 
 on:
   workflow_call:
     inputs:
-      action:
-        description: auto (PR=plan, push=deploy) | plan | apply | destroy. Dispatch callers pass their choice.
+      aws_account_id:
         type: string
-        default: auto
-      units:
-        description: Dispatch only. Unit paths separated by spaces, commas or newlines.
+        required: true
+      aws_region:
         type: string
-        default: ""
-      include_dependents:
-        description: Also plan units that depend on the selected ones.
-        type: boolean
-        default: true
-      runner:
-        description: runs-on labels as a JSON array.
+        default: us-east-1
+      claude_model:
         type: string
-        default: '["self-hosted","linux"]'
+        default: claude-opus-5-5
 
 permissions: {}
 
+env:
+  AWS_REGION: ${{ inputs.aws_region }}
+  AWS_DEFAULT_REGION: ${{ inputs.aws_region }}
+  CLAUDE_MODEL: ${{ inputs.claude_model }}
+  CLAUDE_KEY_SECRET: tg-pipeline/anthropic-api-key
+
 jobs:
-  changes:
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 10
-    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      mode: ${{ steps.mode.outputs.mode }}
-      action: ${{ steps.mode.outputs.action }}
-      head_sha: ${{ steps.changes.outputs.head_sha }}
-      base_sha: ${{ steps.changes.outputs.base_sha }}
-      any: ${{ steps.changes.outputs.any }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: mode
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          REQUESTED: ${{ inputs.action }}
-          REF_NAME: ${{ github.ref_name }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          case "${EVENT}" in
-            pull_request) mode=pr ;;
-            workflow_dispatch) mode=dispatch ;;
-            push) mode=deploy ;;
-            *) echo "::error::unsupported trigger ${EVENT}"; exit 1 ;;
-          esac
-          action="${REQUESTED}"
-          if [ "${action}" = "auto" ]; then
-            case "${mode}" in pr) action=plan ;; deploy) action=apply ;; dispatch) action=plan ;; esac
-          fi
-          case "${mode}:${action}" in
-            pr:plan|deploy:apply|dispatch:plan|dispatch:apply|dispatch:destroy) ;;
-            *) echo "::error::action '${action}' is not allowed for ${mode}"; exit 1 ;;
-          esac
-          if [ "${action}" != "plan" ] && [ "${REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
-            echo "::error::${action} runs only from ${DEFAULT_BRANCH}; this run is on ${REF_NAME}"
-            exit 1
-          fi
-          echo "mode=${mode}" >> "${GITHUB_OUTPUT}"
-          echo "action=${action}" >> "${GITHUB_OUTPUT}"
-      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
-        with:
-          role: ${{ github.event_name == 'pull_request' && 'control:pr' || 'control:plan' }}
-          tools: "false"
-      - id: changes
-        shell: bash
-        env:
-          MODE: ${{ steps.mode.outputs.mode }}
-          ACTION: ${{ steps.mode.outputs.action }}
-          UNITS: ${{ inputs.units }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EVENT_BEFORE: ${{ github.event.before }}
-        run: bash "${PIPELINE_ROOT}/scripts/changes.sh"
-
-  # ── checks: parallel, on file contents only ────────────────────────────────
-  fmt:
-    needs: changes
-    if: needs.changes.outputs.any == 'true'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.changes.outputs.head_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
-      - shell: bash
-        env:
-          MODE: ${{ needs.changes.outputs.mode }}
-          ACTION: ${{ needs.changes.outputs.action }}
-          BASE_SHA: ${{ needs.changes.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
-          UNITS: ${{ inputs.units }}
-        run: bash "${PIPELINE_ROOT}/scripts/fmt.sh"
-
-  secrets:
-    needs: changes
-    if: needs.changes.outputs.any == 'true'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.changes.outputs.head_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
-        with:
-          tools: "false"
-      - shell: bash
-        env:
-          MODE: ${{ needs.changes.outputs.mode }}
-          ACTION: ${{ needs.changes.outputs.action }}
-          BASE_SHA: ${{ needs.changes.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
-          UNITS: ${{ inputs.units }}
-        run: bash "${PIPELINE_ROOT}/scripts/secrets.sh"
-
-  preflight:
-    needs: changes
-    if: needs.changes.outputs.any == 'true'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 10
-    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.changes.outputs.head_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
-        with:
-          role: ${{ github.event_name == 'pull_request' && 'control:pr' || 'control:plan' }}
-      - shell: bash
-        env:
-          MODE: ${{ needs.changes.outputs.mode }}
-          ACTION: ${{ needs.changes.outputs.action }}
-          BASE_SHA: ${{ needs.changes.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
-          UNITS: ${{ inputs.units }}
-        run: bash "${PIPELINE_ROOT}/scripts/preflight.sh"
-
-  # ── dependency graph, dependents, tiers ────────────────────────────────────
-  resolve:
-    needs: [changes, fmt, secrets, preflight]
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 20
-    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      detect_json: ${{ steps.resolve.outputs.detect_json }}
-      matrix: ${{ steps.resolve.outputs.matrix }}
-      any: ${{ steps.resolve.outputs.has_units }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.changes.outputs.head_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
-        with:
-          role: ${{ github.event_name == 'pull_request' && 'control:pr' || 'control:plan' }}
-      - id: resolve
-        shell: bash
-        env:
-          MODE: ${{ needs.changes.outputs.mode }}
-          ACTION: ${{ needs.changes.outputs.action }}
-          BASE_SHA: ${{ needs.changes.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
-          UNITS: ${{ inputs.units }}
-          INCLUDE_DEPENDENTS: ${{ inputs.include_dependents }}
-        run: bash "${PIPELINE_ROOT}/scripts/resolve.sh"
-
-  # ── plan, one leg per account x tier ───────────────────────────────────────
   plan:
-    needs: [changes, resolve]
-    if: needs.resolve.outputs.any == 'true'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
+    name: plan
+    runs-on: ubuntu-latest
     timeout-minutes: 60
+    container: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
+    # The AWS role trusts this environment name; tg-pr and tg-plan have no reviewers.
     environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
     permissions:
       contents: read
       id-token: write
-      pull-requests: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
     outputs:
-      h0: ${{ steps.plan.outputs.h0 }}
-      h1: ${{ steps.plan.outputs.h1 }}
-      h2: ${{ steps.plan.outputs.h2 }}
-      h3: ${{ steps.plan.outputs.h3 }}
-      h4: ${{ steps.plan.outputs.h4 }}
-      h5: ${{ steps.plan.outputs.h5 }}
-      h6: ${{ steps.plan.outputs.h6 }}
-      h7: ${{ steps.plan.outputs.h7 }}
-      c0: ${{ steps.plan.outputs.c0 }}
-      c1: ${{ steps.plan.outputs.c1 }}
-      c2: ${{ steps.plan.outputs.c2 }}
-      c3: ${{ steps.plan.outputs.c3 }}
-      c4: ${{ steps.plan.outputs.c4 }}
-      c5: ${{ steps.plan.outputs.c5 }}
-      c6: ${{ steps.plan.outputs.c6 }}
-      c7: ${{ steps.plan.outputs.c7 }}
+      planned: ${{ steps.plan.outputs.planned }}
+      has_changes: ${{ steps.plan.outputs.has_changes }}
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.changes.outputs.head_sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
         with:
-          role: ${{ matrix.plan_role }}
-      - id: plan
-        shell: bash
-        env:
-          MODE: ${{ needs.changes.outputs.mode }}
-          ACTION: ${{ needs.changes.outputs.action }}
-          BASE_SHA: ${{ needs.changes.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
-          UNITS: ${{ inputs.units }}
-          GROUP: ${{ toJSON(matrix) }}
-          DETECT_JSON: ${{ needs.resolve.outputs.detect_json }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bash "${PIPELINE_ROOT}/scripts/tg-plan.sh"
+          role: arn:aws:iam::${{ inputs.aws_account_id }}:role/tg-pipeline-${{ github.event_name == 'pull_request' && 'pr' || 'plan' }}
+      - name: What changed
+        run: bash "${PIPELINE_ROOT}/scripts/1-changed.sh"
+      - name: Claude dependency check
+        run: bash "${PIPELINE_ROOT}/scripts/2-deps.sh"
+      - name: Terragrunt plan
+        id: plan
+        run: bash "${PIPELINE_ROOT}/scripts/3-plan.sh"
+      - name: OPA
+        if: steps.plan.outputs.planned == 'true'
+        run: bash "${PIPELINE_ROOT}/scripts/4-opa.sh"
+      # Redacted digests, OPA results and the step reports, for the review job. No raw plans.
+      - name: Hand the results to the review
+        if: always() && steps.plan.outputs.planned == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review
+          path: .tg-review.tgz
+          retention-days: 1
+          include-hidden-files: true
+      - name: Save the plans for apply
+        if: github.event_name == 'push' && steps.plan.outputs.has_changes == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plans
+          path: .tg-plans.tgz
+          retention-days: 1
+          include-hidden-files: true
+      - name: OPA result
+        if: steps.plan.outputs.planned == 'true'
+        run: bash "${PIPELINE_ROOT}/scripts/4-opa.sh" --verdict
 
-  # ── OPA platform rules against each group's plan ──────────────────────────────
-  opa:
-    needs: [changes, resolve, plan]
-    if: needs.resolve.outputs.any == 'true'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 20
-    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
-    permissions:
-      contents: read
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.changes.outputs.head_sha }}
-          persist-credentials: false
-      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
-        with:
-          role: ${{ matrix.plan_role }}
-          tools: "false"
-      - shell: bash
-        env:
-          GROUP: ${{ toJSON(matrix) }}
-          MODE: ${{ needs.changes.outputs.mode }}
-        run: bash "${PIPELINE_ROOT}/scripts/opa.sh"
-
-  # ── checkov against each group's plan (audit unless checkov.enforce) ──────────
-  checkov:
-    needs: [changes, resolve, plan]
-    if: needs.resolve.outputs.any == 'true'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 20
-    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
-    permissions:
-      contents: read
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.changes.outputs.head_sha }}
-          persist-credentials: false
-      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
-        with:
-          role: ${{ matrix.plan_role }}
-          tools: "false"
-      - shell: bash
-        env:
-          GROUP: ${{ toJSON(matrix) }}
-          MODE: ${{ needs.changes.outputs.mode }}
-        run: bash "${PIPELINE_ROOT}/scripts/checkov.sh"
-
-  # ── Claude review + final report; runs even when opa failed, so denials reach the PR ──
   review:
-    needs: [changes, resolve, plan, opa, checkov]
-    if: always() && needs.plan.result == 'success'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 20
+    name: claude review
+    needs: plan
+    # Runs even when OPA denied, so the PR gets the review alongside the denial.
+    if: always() && needs.plan.outputs.planned == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
     environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
     permissions:
       contents: read
       id-token: write
       pull-requests: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.changes.outputs.head_sha }}
           persist-credentials: false
       - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
         with:
-          role: ${{ matrix.plan_role }}
-          tools: "false"
-      - shell: bash
-        env:
-          GROUP: ${{ toJSON(matrix) }}
-          MODE: ${{ needs.changes.outputs.mode }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bash "${PIPELINE_ROOT}/scripts/review.sh"
-
-  # ── only groups whose plan has changes reach a deploy job ──────────────────
-  gate:
-    needs: [changes, resolve, plan, opa, checkov, review]
-    if: needs.changes.outputs.mode != 'pr' && needs.changes.outputs.action != 'plan' && needs.resolve.outputs.any == 'true'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 5
-    permissions: {}
-    outputs:
-      matrix: ${{ steps.gate.outputs.matrix }}
-      any: ${{ steps.gate.outputs.any }}
-    steps:
-      - id: gate
-        shell: bash
-        env:
-          PLAN_GROUPS: ${{ needs.resolve.outputs.matrix }}
-          PLAN_OUT: ${{ toJSON(needs.plan.outputs) }}
-        run: |
-          set -euo pipefail
-          # Nobody is asked to approve a no-op.
-          m="$(jq -c --argjson p "${PLAN_OUT}" '{include: [.include[] | select($p["c\(.idx)"] == "true")]}' <<<"${PLAN_GROUPS}")"
-          echo "matrix=${m}" >> "${GITHUB_OUTPUT}"
-          echo "any=$(jq -r 'if (.include | length) > 0 then "true" else "false" end' <<<"${m}")" >> "${GITHUB_OUTPUT}"
-          jq -r '.include[] | "will deploy: \(.id) behind \(.github_environment)"' <<<"${m}"
-
-  # ── apply, behind the tier's GitHub Environment ────────────────────────────
-  deploy:
-    needs: [changes, plan, gate]
-    if: needs.gate.outputs.any == 'true'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 180
-    environment: ${{ matrix.github_environment }}
-    permissions:
-      contents: read
-      id-token: write
-      actions: read
-    concurrency:
-      group: tg-deploy-${{ github.repository }}-${{ matrix.account }}-${{ matrix.tier }}
-      cancel-in-progress: false
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          role: arn:aws:iam::${{ inputs.aws_account_id }}:role/tg-pipeline-${{ github.event_name == 'pull_request' && 'pr' || 'plan' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ needs.changes.outputs.head_sha }}
-          persist-credentials: false
-      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
-        with:
-          role: ${{ matrix.apply_role }}
-          session_seconds: "7200"
-      - shell: bash
-        env:
-          GROUP: ${{ toJSON(matrix) }}
-          EXPECTED_SHA: ${{ needs.plan.outputs[format('h{0}', matrix.idx)] }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bash "${PIPELINE_ROOT}/scripts/tg-apply.sh"
+          name: review
+      - name: Claude review
+        run: bash "${PIPELINE_ROOT}/scripts/5-review.sh"
 
-  # ── record the run, advance the deploy marker ──────────────────────────────
-  finalize:
-    needs: [changes, fmt, secrets, preflight, resolve, plan, opa, checkov, review, gate, deploy]
-    if: always() && needs.changes.result != 'skipped'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    container:
-      image: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
-    timeout-minutes: 10
-    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
+  apply:
+    name: apply
+    needs: [plan, review]
+    if: github.event_name == 'push' && needs.plan.result == 'success' && needs.plan.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: ghcr.io/gauravkothiyal/dso-inf-terragrunt-pipeline:main
+    # Required reviewers on this environment are the approval.
+    environment: tg-protected
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.changes.outputs.head_sha || github.sha }}
-          fetch-depth: 0
           persist-credentials: false
       - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
         with:
-          role: ${{ github.event_name == 'pull_request' && 'control:pr' || 'control:plan' }}
-          tools: "false"
-      - shell: bash
-        env:
-          MODE: ${{ needs.changes.outputs.mode }}
-          ACTION: ${{ needs.changes.outputs.action }}
-          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
-          DETECT_JSON: ${{ needs.resolve.outputs.detect_json }}
-          RESULTS: >-
-            {"changes":"${{ needs.changes.result }}","fmt":"${{ needs.fmt.result }}",
-             "secrets":"${{ needs.secrets.result }}","preflight":"${{ needs.preflight.result }}",
-             "resolve":"${{ needs.resolve.result }}","plan":"${{ needs.plan.result }}",
-             "opa":"${{ needs.opa.result }}","checkov":"${{ needs.checkov.result }}",
-             "review":"${{ needs.review.result }}","gate":"${{ needs.gate.result }}","deploy":"${{ needs.deploy.result }}"}
-        run: bash "${PIPELINE_ROOT}/scripts/finalize.sh"
+          role: arn:aws:iam::${{ inputs.aws_account_id }}:role/tg-pipeline-protected
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plans
+      - name: Apply
+        run: bash "${PIPELINE_ROOT}/scripts/6-apply.sh"

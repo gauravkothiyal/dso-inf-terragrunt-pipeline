@@ -14,7 +14,7 @@ untaggable := {
 	"aws_s3_bucket_lifecycle_configuration", "aws_s3_bucket_ownership_controls", "aws_s3_bucket_acl",
 	"aws_security_group_rule", "aws_route", "aws_route_table_association",
 	"aws_main_route_table_association", "aws_network_acl_association", "aws_kms_alias",
-	"aws_lambda_permission", "aws_sqs_queue_policy", "aws_sns_topic_policy", "aws_sns_topic_subscription",
+	"aws_lambda_permission", "aws_sqs_queue_policy", "aws_sqs_queue_redrive_policy", "aws_sqs_queue_redrive_allow_policy", "aws_sns_topic_policy", "aws_sns_topic_subscription",
 	"aws_cloudwatch_event_target", "aws_ebs_encryption_by_default", "aws_ebs_default_kms_key",
 	"aws_iam_user_policy_attachment", "aws_iam_group_policy_attachment", "aws_route53_record",
 	"aws_secretsmanager_secret_version", "aws_ssm_parameter_version",

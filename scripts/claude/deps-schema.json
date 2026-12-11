@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["plan", "verdict", "summary"],
+  "properties": {
+    "plan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["unit", "why"],
+        "properties": {"unit": {"type": "string"}, "why": {"type": "string"}}
+      }
+    },
+    "verdict": {"type": "string", "enum": ["ok", "split"]},
+    "summary": {"type": "string"}
+  }
+}
