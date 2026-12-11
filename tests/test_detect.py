@@ -52,6 +52,8 @@ class DetectTest(unittest.TestCase):
         self.base = self.rev()
         with open(os.path.join(HERE, "..", "config", "defaults.yml"), encoding="utf-8") as fh:
             self.cfg = config.merge(yaml.safe_load(fh), {})
+        # Fixtures use the "veritext" folder; pin it so tests pass on copies whose defaults list other accounts.
+        self.cfg["accounts"].setdefault("veritext", {"id": "885508228202"})
 
     def tearDown(self):
         self.tmp.cleanup()
