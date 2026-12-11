@@ -21,6 +21,8 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        # Container jobs run as root over a workspace owned by the runner user; git refuses it without this.
+        git config --global --add safe.directory "${GITHUB_WORKSPACE}"
         root="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
         echo "PIPELINE_ROOT=${root}" >> "${GITHUB_ENV}"
         echo "PIPELINE_CONFIG=${RUNNER_TEMP}/tg-pipeline.json" >> "${GITHUB_ENV}"
