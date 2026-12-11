@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# resolve job: dependency graph -> dependents, tiers, waves. This run plans wave 0; later waves go to chained runs.
+# resolve job: dependency graph -> dependents, tiers, and the account x tier groups to plan.
 # Runs only after preflight passed, because `terragrunt dag graph` evaluates the HCL.
 set -euo pipefail
 source "${PIPELINE_ROOT:?}/scripts/lib/log.sh"
@@ -39,20 +39,17 @@ python3 "${PIPELINE_ROOT}/scripts/detect.py" plan --mode "${MODE}" --action "${A
   --config "${PIPELINE_CONFIG}" --out "${OUT}/detect.json" --github-output "${GITHUB_OUTPUT:-/dev/null}" || PLAN_RC=$?
 
 set_output detect_json "$(jq -c 'del(.shared_files)' "${OUT}/detect.json")"
-NEXT="$(jq -r '[.units[] | select(.wave > 0) | .path] | sort | join(" ")' "${OUT}/detect.json")"
-set_output next_units "${NEXT}"
 
 {
   echo "### resolve"
   echo ""
-  echo "$(jq '.units | length' "${OUT}/detect.json") unit(s) after dependents · this run plans wave 0"
+  echo "$(jq '.units | length' "${OUT}/detect.json") unit(s) after dependents, in $(jq '.groups | length' "${OUT}/detect.json") group(s)"
   if [ "$(jq '.units | length' "${OUT}/detect.json")" -gt 0 ]; then
     echo ""
-    echo "| Wave | Tier | Unit | Why |"
-    echo "|---|---|---|---|"
-    jq -r '.units | sort_by(.wave, .tier, .path)[] | "| \(.wave) | \(.tier) | `\(.path)` | \(.reasons | join(", ")) |"' "${OUT}/detect.json"
+    echo "| Tier | Unit | Why |"
+    echo "|---|---|---|"
+    jq -r '.units | sort_by(.tier, .path)[] | "| \(.tier) | `\(.path)` | \(.reasons | join(", ")) |"' "${OUT}/detect.json"
   fi
-  [ -n "${NEXT}" ] && printf '\n> Waves after 0 deploy in a chained run started once this one has deployed: %s\n' "${NEXT}"
   jq -r '.platform_change | if . then "\n> ⚠ Platform files changed: every unit in this run is in the platform tier." else empty end' "${OUT}/detect.json"
   jq -r '.warnings[]? | "\n> ⚠ \(.)"' "${OUT}/detect.json"
   jq -r '.errors[]? | "\n> ❌ \(.)"' "${OUT}/detect.json"

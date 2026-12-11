@@ -13,7 +13,7 @@ LEVELS = {"off": 0, "audit": 1, "enforce": 2}
 # The only consumer keys accepted; anything else fails the run instead of being silently ignored.
 CONSUMER_KEYS = {"project", "policy", "environment_tiers", "path_tiers", "limits",
                  "required_tags", "required_unit_tags", "custom_policy_dir", "managed_paths"}
-LOWER_ONLY_LIMITS = {"max_units_per_run", "max_waves", "max_groups_per_wave",
+LOWER_ONLY_LIMITS = {"max_units_per_run", "max_groups",
                      "max_plan_age_hours", "max_deletes_per_unit"}
 
 

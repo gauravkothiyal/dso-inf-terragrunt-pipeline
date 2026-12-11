@@ -1,4 +1,4 @@
-"""Unit selection, tiering and wave assignment against a throwaway repo shaped like dso-inf-aws-terragrunt."""
+"""Unit selection, tiering and grouping against a throwaway repo shaped like dso-inf-aws-terragrunt."""
 import json
 import os
 import subprocess
@@ -97,32 +97,36 @@ class DetectTest(unittest.TestCase):
         u = self.units_by(doc)
         self.assertEqual(u["aws/veritext/us-east-2/stg/partner-best-match/worker"]["tier"], "selfserve")
         self.assertEqual(u["aws/veritext/us-east-1/prod/price-service/app"]["tier"], "protected")
-        groups = {g["id"] for g in doc["waves"]["0"]}
-        self.assertEqual(groups, {"w0-veritext-selfserve", "w0-veritext-protected"})
+        groups = {g["id"] for g in doc["groups"]}
+        self.assertEqual(groups, {"veritext-selfserve", "veritext-protected"})
 
-    def test_dependency_chain_becomes_two_waves(self):
+    def test_changing_unit_and_its_dependency_is_rejected(self):
         self.write("aws/veritext/us-east-1/prod/price-service/rds/terragrunt.hcl", "# edit rds\n")
         self.write("aws/veritext/us-east-1/prod/price-service/app/terragrunt.hcl",
                    DEP.format(n="rds", p="price-service/rds") + "# edit app\n")
         self.commit("chain")
         _, doc = self.run_detect()
-        u = self.units_by(doc)
-        self.assertEqual(u["aws/veritext/us-east-1/prod/price-service/rds"]["wave"], 0)
-        self.assertEqual(u["aws/veritext/us-east-1/prod/price-service/app"]["wave"], 1)
+        self.assertTrue(any("Split into two PRs" in e and "price-service/rds" in e for e in doc["errors"]))
+        _, pr = self.run_detect(mode="pr", action="plan")
+        self.assertTrue(any("Split into two PRs" in e for e in pr["errors"]))
 
-    def test_dependent_is_added_and_waits(self):
+    def test_destroy_may_include_a_dependency_chain(self):
+        self.write("aws/veritext/us-east-1/prod/price-service/app/terragrunt.hcl",
+                   DEP.format(n="rds", p="price-service/rds") + "# edit app\n")
+        self.commit("app")
+        _, doc = self.run_detect(mode="dispatch", action="destroy",
+                                 units="aws/veritext/us-east-1/prod/price-service/app aws/veritext/us-east-1/prod/price-service/rds")
+        self.assertFalse(any("Split into two PRs" in e for e in doc["errors"]))
+
+    def test_dependent_is_added_in_the_same_run(self):
         self.write("aws/veritext/us-east-2/stg/partner-best-match/db/terragrunt.hcl", "# edit db\n")
         self.commit("db only")
         _, doc = self.run_detect()
         api = self.units_by(doc)["aws/veritext/us-east-2/stg/partner-best-match/api"]
         self.assertIn("dependent", api["reasons"])
-        self.assertEqual(api["wave"], 1)
-
-    def test_pr_mode_flattens_waves(self):
-        self.write("aws/veritext/us-east-2/stg/partner-best-match/db/terragrunt.hcl", "# edit db\n")
-        self.commit("db only")
-        _, doc = self.run_detect(mode="pr", action="plan")
-        self.assertTrue(all(u["wave"] == 0 for u in doc["units"]))
+        self.assertEqual(doc["errors"], [])
+        group = [g for g in doc["groups"] if api["path"] in g["units"]][0]
+        self.assertIn("aws/veritext/us-east-2/stg/partner-best-match/db", group["units"])
 
     def test_secrets_file_maps_to_its_unit(self):
         self.write("aws/veritext/us-east-2/stg/partner-best-match/worker/secrets.yaml", "x: ENC[...]\n")

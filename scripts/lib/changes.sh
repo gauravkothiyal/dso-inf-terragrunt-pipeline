@@ -14,13 +14,6 @@ changed_files() {
   git diff --name-only --diff-filter=ACMR "${BASE_SHA}" "${HEAD_SHA:?}"
 }
 
-# A chain ticket lets the next run deploy the next wave of a commit; only the pipeline's plan role can write it.
-chain_ticket_uri() {
-  local sha="${1:?}" marker
-  marker="$(expand "$(cfg '.artifacts.marker_key')" "repository=${GITHUB_REPOSITORY//\//-}" "branch=${GITHUB_REF_NAME:-main}")"
-  printf 's3://%s/%s/chain-%s.json' "$(cfg '.artifacts.bucket')" "$(dirname "${marker}")" "${sha}"
-}
-
 # Where the plan job leaves one group's redacted review input for the review job of the same run.
 review_input_uri() {
   printf 's3://%s/%s/runs/%s/%s.tar.gz' "$(cfg '.artifacts.bucket')" \

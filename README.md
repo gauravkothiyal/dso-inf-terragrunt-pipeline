@@ -40,8 +40,12 @@ changes ─┼─ secrets ───┼─ resolve ─ plan ─ review ─ gate �
    - **preflight**: OPA on the changed files. This stops `run_cmd`, hooks, local module sources, plaintext
      `secrets.yaml`, renamed units and deleted units with live state.
 3. **resolve** runs only after all three pass, because `terragrunt dag graph` evaluates HCL. It adds the units
-   that depend on the changed ones, sets each unit's tier, and assigns **waves**: a unit goes one wave after
-   the deepest changed unit it depends on. This run handles wave 0.
+   that depend on the changed ones, sets each unit's tier, and groups units by account × tier. Dependencies:
+   - **A unit and something it depends on both edited in one change:** refused, with "split into two PRs,
+     dependency first". One plan can't see outputs that haven't been deployed yet. Destroys are exempt.
+   - **Dependents that weren't edited** are planned in the same run against current outputs, and terragrunt
+     applies them in dependency order. If the dependency's plan changes outputs, the report says to re-run
+     the dependents with a dispatch after it deploys.
 4. **plan**: one matrix leg per account × tier group. Each leg:
    - runs `terragrunt run --all --queue-strict-include ... -- plan`
    - writes a redacted digest per unit and renders its config (module source, dependency mocks, tags)
@@ -56,14 +60,10 @@ changes ─┼─ secrets ───┼─ resolve ─ plan ─ review ─ gate �
    - restores the provider locks
    - deploys the saved plans
    - records the approvers in the evidence
-8. **finalize** records the run. Then either:
-   - **more waves:** it writes a chain ticket to S3 and starts a chained run (a `workflow_dispatch` of the
-     caller) for the next wave of the same commit, which now plans against real dependency outputs; or
-   - **done:** it advances the deploy marker. The marker is the last commit whose waves all succeeded, so a
-     failed or cancelled run is picked up again by the next push.
+8. **finalize** records the run and advances the deploy marker: the last commit that fully deployed, so a
+   failed or cancelled run is picked up again by the next push.
 
-A chained run only starts with a matching ticket that only the pipeline's plan role can write, so a hand-made
-dispatch can't pass itself off as one. PRs and `plan` dispatches put everything in one wave and never deploy.
+PRs and `plan` dispatches stop after review and never deploy.
 
 ## Tiers and who approves
 
@@ -163,8 +163,8 @@ How it's contained:
    - add a branch ruleset on `main`: PR required, CODEOWNERS review, and these checks required:
      `terragrunt / fmt`, `terragrunt / secrets`, `terragrunt / preflight`, `terragrunt / resolve`
 5. **Pin actions**: replace `actions/checkout@v4` with the commit SHA available on your GHES instance.
-6. **Caller workflow**: copy `consumer/.github/workflows/terragrunt.yml`. It needs `workflow_dispatch` with the
-   `chain_sha` / `chain_depth` inputs and `actions: write`, so finalize can start the next wave's run.
+6. **Caller workflow**: copy `consumer/.github/workflows/terragrunt.yml` (PR, push to `main`, and a
+   `workflow_dispatch` for platform-team runs by unit).
    `actions/checkout@v4` stays on GHES 3.12 (its runners ship Node 20); the github.com sandbox pins v7.0.1.
 
 ## Migrating from Atlantis

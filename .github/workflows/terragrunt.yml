@@ -8,12 +8,10 @@
 #
 # changes   fixes base/head shas; the three checks run in parallel on the changed files, before anything is parsed.
 # resolve   runs `terragrunt dag graph` (only after preflight, since parsing evaluates HCL), adds dependents, sets tiers.
+#           A change that edits a unit and something it depends on is refused: split it into two PRs.
 # plan      one matrix leg per account x tier group: plan, OPA policy, sealed bundle in S3.
 # review    headless, read-only Claude Code over the redacted plan digest, config and policy results.
 # deploy    behind the GitHub Environment for the tier (tg-selfserve / tg-protected / tg-platform).
-#
-# One wave per run: when a change has a dependency chain (queue -> config that reads its outputs), finalize starts
-# a chained run for the next wave once this one deployed, so every plan is made against real dependency outputs.
 #
 # Every job runs in the platform image (images/tg-pipeline). Bump its tag in the same commit as the @vX.Y.Z refs.
 # Trust: AWS roles only trust tokens whose job_workflow_ref is THIS file at a release tag (docs/aws-iam).
@@ -34,14 +32,6 @@ on:
         description: Also plan units that depend on the selected ones.
         type: boolean
         default: true
-      chain_sha:
-        description: Set by the pipeline for a chained run (next wave of a deployed commit). Leave empty.
-        type: string
-        default: ""
-      chain_depth:
-        description: Set by the pipeline with chain_sha.
-        type: string
-        default: "0"
       runner:
         description: runs-on labels as a JSON array.
         type: string
@@ -68,7 +58,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.chain_sha }}
           fetch-depth: 0
           persist-credentials: false
       - id: mode
@@ -112,8 +101,6 @@ jobs:
           UNITS: ${{ inputs.units }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EVENT_BEFORE: ${{ github.event.before }}
-          CHAIN_SHA: ${{ inputs.chain_sha }}
-          CHAIN_DEPTH: ${{ inputs.chain_depth }}
         run: bash "${PIPELINE_ROOT}/scripts/changes.sh"
 
   # ── checks: parallel, on file contents only ────────────────────────────────
@@ -211,9 +198,8 @@ jobs:
       id-token: write
     outputs:
       detect_json: ${{ steps.resolve.outputs.detect_json }}
-      matrix: ${{ steps.resolve.outputs.wave0 }}
-      any: ${{ steps.resolve.outputs.has_w0 }}
-      next_units: ${{ steps.resolve.outputs.next_units }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      any: ${{ steps.resolve.outputs.has_units }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,7 +217,7 @@ jobs:
           BASE_SHA: ${{ needs.changes.outputs.base_sha }}
           HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
           UNITS: ${{ inputs.units }}
-          INCLUDE_DEPENDENTS: ${{ inputs.chain_sha == '' && inputs.include_dependents }}
+          INCLUDE_DEPENDENTS: ${{ inputs.include_dependents }}
         run: bash "${PIPELINE_ROOT}/scripts/resolve.sh"
 
   # ── plan + OPA, one leg per account x tier ─────────────────────────────────
@@ -339,12 +325,12 @@ jobs:
       - id: gate
         shell: bash
         env:
-          WAVE: ${{ needs.resolve.outputs.matrix }}
+          PLAN_GROUPS: ${{ needs.resolve.outputs.matrix }}
           PLAN_OUT: ${{ toJSON(needs.plan.outputs) }}
         run: |
           set -euo pipefail
           # Nobody is asked to approve a no-op.
-          m="$(jq -c --argjson p "${PLAN_OUT}" '{include: [.include[] | select($p["c\(.idx)"] == "true")]}' <<<"${WAVE}")"
+          m="$(jq -c --argjson p "${PLAN_OUT}" '{include: [.include[] | select($p["c\(.idx)"] == "true")]}' <<<"${PLAN_GROUPS}")"
           echo "matrix=${m}" >> "${GITHUB_OUTPUT}"
           echo "any=$(jq -r 'if (.include | length) > 0 then "true" else "false" end' <<<"${m}")" >> "${GITHUB_OUTPUT}"
           jq -r '.include[] | "will deploy: \(.id) behind \(.github_environment)"' <<<"${m}"
@@ -384,7 +370,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash "${PIPELINE_ROOT}/scripts/tg-apply.sh"
 
-  # ── record the run; chain the next wave or advance the deploy marker ───────
+  # ── record the run, advance the deploy marker ──────────────────────────────
   finalize:
     needs: [changes, fmt, secrets, preflight, resolve, plan, review, gate, deploy]
     if: always() && needs.changes.result != 'skipped'
@@ -396,7 +382,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -413,10 +398,6 @@ jobs:
           ACTION: ${{ needs.changes.outputs.action }}
           HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
           DETECT_JSON: ${{ needs.resolve.outputs.detect_json }}
-          NEXT_UNITS: ${{ needs.resolve.outputs.next_units }}
-          CHAIN_SHA: ${{ inputs.chain_sha }}
-          CHAIN_DEPTH: ${{ inputs.chain_depth }}
-          GITHUB_TOKEN: ${{ github.token }}
           RESULTS: >-
             {"changes":"${{ needs.changes.result }}","fmt":"${{ needs.fmt.result }}",
              "secrets":"${{ needs.secrets.result }}","preflight":"${{ needs.preflight.result }}",

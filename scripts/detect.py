@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Work out which terragrunt units a change touches, their tier, and the waves they must apply in.
+"""Work out which terragrunt units a change touches, their tier, and the account x tier groups to plan.
 
 Two subcommands, because the policy preflight has to run between them:
   changes  git diff -> changed files, directly touched units, deletions/renames, file contents to scan
-  plan     changes + dependency graph -> dependents, tiers, waves, GitHub matrices
+  plan     changes + dependency graph -> dependents, tiers, the GitHub plan matrix
 Nothing here runs terragrunt: `plan` is fed a DOT graph produced by `terragrunt dag graph`.
 """
 import argparse
@@ -237,24 +237,13 @@ def closure(start, edges):
     return seen
 
 
-def assign_waves(selected, deps):
-    """wave(u) = 1 + max wave of any selected unit it (transitively) depends on; 0 if none."""
-    ancestors = {u: closure([u], deps) & selected for u in selected}
-    wave, remaining = {}, set(selected)
-    level = 0
-    while remaining:
-        ready = {u for u in remaining if all(a in wave for a in ancestors[u] - {u})}
-        if not ready:
-            raise ValueError(f"dependency cycle among: {sorted(remaining)}")
-        for u in ready:
-            wave[u] = level
-        remaining -= ready
-        level += 1
-    # Compress so a unit only waits on the deepest selected ancestor, not on unrelated levels.
-    for u in sorted(selected, key=lambda x: len(ancestors[x])):
-        anc = ancestors[u] - {u}
-        wave[u] = 1 + max((wave[a] for a in anc), default=-1)
-    return wave
+def chained_edits(edited, deps):
+    """Pairs (unit, dependency) where both were edited in this change; one plan cannot see the new outputs."""
+    pairs = []
+    for u in sorted(edited):
+        for dep in sorted((closure([u], deps) - {u}) & edited):
+            pairs.append((u, dep))
+    return pairs
 
 
 # ── plan ─────────────────────────────────────────────────────────────────────
@@ -297,13 +286,13 @@ def cmd_plan(args, cfg):
     platform_change = bool(ch.get("platform_files"))
     destroy = args.action == "destroy"
 
-    try:
-        # PRs and plan-only runs never deploy, so later waves could not be planned after their dependencies: preview in one wave.
-        staged = args.mode != "pr" and args.action != "plan"
-        wave = assign_waves(selected, deps) if staged else {u: 0 for u in selected}
-    except ValueError as exc:
-        errors.append(str(exc))
-        wave = {u: 0 for u in selected}
+    # One run plans everything at once, so a unit cannot be planned against a dependency edited in the same change.
+    # Destroy is exempt: terragrunt destroys dependents first within the run.
+    if not destroy:
+        edited = {u for u, r in reasons.items() if r & {"changed", "requested", "renamed"}}
+        for u, dep in chained_edits(edited, deps):
+            errors.append(f"{u} depends on {dep}, and both changed. Split into two PRs: merge {dep} first, "
+                          f"then {u}, so its plan sees the new outputs.")
 
     ranks = {n: t["rank"] for n, t in cfg["tiers"].items()}
     unit_docs = []
@@ -319,42 +308,35 @@ def cmd_plan(args, cfg):
             errors.append(f"{u}: account folder {account!r} is not registered in the platform config")
         unit_docs.append({
             "path": u, "account": account, "region": parts[2], "environment": parts[3],
-            "module": "/".join(parts[4:]), "tier": tier, "wave": wave[u],
+            "module": "/".join(parts[4:]), "tier": tier,
             "reasons": sorted(reasons[u]),
         })
 
-    max_waves = cfg["limits"]["max_waves"]
-    if unit_docs and max(d["wave"] for d in unit_docs) >= max_waves:
-        errors.append(f"change needs {max(d['wave'] for d in unit_docs) + 1} waves, the pipeline runs "
-                      f"{max_waves}. Split the dependency chain across PRs.")
-
-    groups = defaultdict(list)
+    by_group = defaultdict(list)
     for d in unit_docs:
-        groups[(d["wave"], d["account"], d["tier"])].append(d["path"])
+        by_group[(d["account"], d["tier"])].append(d["path"])
 
-    waves = {str(w): [] for w in range(max_waves)}
-    for (w, account, tier), paths in sorted(groups.items()):
-        if w >= max_waves or account not in cfg["accounts"]:
+    groups = []
+    for (account, tier), paths in sorted(by_group.items()):
+        if account not in cfg["accounts"]:
             continue
         acct_id = cfg["accounts"][account]["id"]
         role_vars = {"account_id": acct_id, "tier": tier}
-        waves[str(w)].append({
-            "id": f"w{w}-{account}-{tier}",
-            "idx": len(waves[str(w)]),
-            "wave": w, "account": account, "account_id": acct_id, "tier": tier,
+        groups.append({
+            "id": f"{account}-{tier}",
+            "idx": len(groups),
+            "account": account, "account_id": acct_id, "tier": tier,
             "github_environment": cfg["tiers"][tier]["github_environment"],
             "plan_role": cfg["roles"]["pr" if args.mode == "pr" else "plan"].format(**role_vars),
             "apply_role": cfg["roles"]["apply"].format(**role_vars),
             "units": sorted(paths),
         })
-    per_wave = cfg["limits"]["max_groups_per_wave"]
-    for w, gs in waves.items():
-        if len(gs) > per_wave:
-            errors.append(f"wave {w} has {len(gs)} account/tier groups, limit is {per_wave}")
+    if len(groups) > cfg["limits"]["max_groups"]:
+        errors.append(f"{len(groups)} account/tier groups, limit is {cfg['limits']['max_groups']}")
 
     return {
         "mode": args.mode, "action": args.action, "base": ch.get("base"), "head": ch.get("head"),
-        "platform_change": platform_change, "units": unit_docs, "waves": waves,
+        "platform_change": platform_change, "units": unit_docs, "groups": groups,
         "deleted_units": ch.get("deleted_units", []), "renamed_units": ch.get("renamed_units", []),
         "shared_files": ch.get("shared_files", []), "unmanaged_units": unmanaged,
         "errors": errors, "warnings": warnings,
@@ -362,11 +344,9 @@ def cmd_plan(args, cfg):
 
 
 def write_outputs(doc, path):
-    """GitHub step outputs: one matrix per wave plus has_wN flags."""
-    lines = []
-    for w, groups in doc["waves"].items():
-        lines.append(f"wave{w}={json.dumps({'include': groups}, separators=(',', ':'))}")
-        lines.append(f"has_w{w}={'true' if groups else 'false'}")
+    """GitHub step outputs: the plan matrix and whether it has any group."""
+    lines = [f"matrix={json.dumps({'include': doc['groups']}, separators=(',', ':'))}",
+             f"has_units={'true' if doc['groups'] else 'false'}"]
     lines.append(f"unit_count={len(doc['units'])}")
     lines.append(f"ok={'false' if doc['errors'] else 'true'}")
     with open(path, "a", encoding="utf-8") as fh:

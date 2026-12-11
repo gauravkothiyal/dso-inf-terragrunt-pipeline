@@ -117,6 +117,17 @@ REPORT="${OUT}/report.md"
     echo "<details><summary>Policy warnings ($(jq '.warn | length' "${OUT}/policy.json"))</summary>"; echo ""
     jq -r '.warn[] | "- `\(.rule)` \(.msg)"' "${OUT}/policy.json"; echo ""; echo "</details>"; echo ""
   fi
+  # Dependents are planned against current outputs; if this group changes outputs they need a run after deploy.
+  DEPENDENTS="$(jq -r '[.units[] | select(.reasons | index("dependent")) | .path] | join(", ")' "${OUT}/detect.json")"
+  if [ -n "${DEPENDENTS}" ]; then
+    for u in "${UNITS[@]}"; do
+      outs="$(jq -r '.changed_outputs | join(", ")' "${UNITS_OUT}/${u#aws/${ACCOUNT}/}/digest.json")"
+      if [ -n "${outs}" ]; then
+        echo "> ⚠ \`${u}\` changes outputs (${outs}). Dependents in this run were planned against the current values: ${DEPENDENTS}. After this deploys, re-run them with a dispatch (action \`apply\`)."
+        echo ""
+      fi
+    done
+  fi
   echo "<details><summary>Resource changes</summary>"; echo ""
   for u in "${UNITS[@]}"; do
     rel="${u#aws/${ACCOUNT}/}"

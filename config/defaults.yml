@@ -66,8 +66,7 @@ artifacts:
   kms_key_id: alias/tg-pipeline
 limits:
   max_units_per_run: 60
-  max_waves: 3
-  max_groups_per_wave: 8
+  max_groups: 8
   max_plan_age_hours: 24
   max_deletes_per_unit: 10
 toolchain:
