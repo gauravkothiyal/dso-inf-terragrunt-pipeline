@@ -24,12 +24,17 @@ case "${MODE}" in
       BASE="$(tr -d '[:space:]' < "${OUT}/marker")"
       git merge-base --is-ancestor "${BASE}" "${HEAD_SHA}" 2>/dev/null || { log_warn "marker ${BASE} is not an ancestor of HEAD; using the push range"; BASE=""; }
     fi
-    if [ -z "${BASE}" ]; then
+    if [ -z "${BASE}" ] && [ -s "${OUT}/marker" ]; then
+      # Marker exists but was rewritten out of history (force push): fall back to the push range.
       BASE="${EVENT_BEFORE:-}"
       if [ -z "${BASE}" ] || [ "${BASE}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
-        # First commit of a repo has no parent: diff against the empty tree, i.e. everything is new.
         BASE="$(git rev-parse -q --verify HEAD~1 || git hash-object -t tree /dev/null)"
       fi
+    elif [ -z "${BASE}" ]; then
+      # No marker yet: nothing has been deployed by this pipeline, so everything is new (empty tree).
+      # Repos that adopt the pipeline with live infra seed the marker first (README, onboarding); max_units fails closed otherwise.
+      log_warn "no deploy marker yet; planning every managed unit. Seed the marker if this repo already has deployed infrastructure."
+      BASE="$(git hash-object -t tree /dev/null)"
     fi
     ;;
 esac

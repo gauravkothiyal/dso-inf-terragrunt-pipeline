@@ -260,7 +260,9 @@ def cmd_plan(args, cfg):
         with open(args.graph, encoding="utf-8") as fh:
             deps = parse_dot(fh.read(), repo, args.graph_root)
     else:
-        warnings.append("terragrunt dag graph unavailable; dependents found by regex only")
+        # resolve.sh skips the graph when nothing but deletions changed; only warn when it was needed.
+        if ch["direct_units"]:
+            warnings.append("terragrunt dag graph unavailable; dependents found by regex only")
         deps = fallback_graph(repo, units)
 
     reasons = {u: set(r) for u, r in ch["direct_units"].items()}

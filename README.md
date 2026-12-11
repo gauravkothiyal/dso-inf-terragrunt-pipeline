@@ -165,6 +165,12 @@ How it's contained:
 5. **Pin actions**: replace `actions/checkout@v4` with the commit SHA available on your GHES instance.
 6. **Caller workflow**: copy `consumer/.github/workflows/terragrunt.yml` (PR, push to `main`, and a
    `workflow_dispatch` for platform-team runs by unit).
+7. **Seed the deploy marker** before the first merge, so the pipeline doesn't treat the whole repo as new
+   (with no marker it plans every managed unit, and `max_units_per_run` stops the run):
+   ```bash
+   git rev-parse origin/main | aws s3 cp - s3://<artifacts-bucket>/markers/<owner>-<repo>/main.sha \
+     --sse aws:kms --sse-kms-key-id alias/tg-pipeline
+   ```
    `actions/checkout@v4` stays on GHES 3.12 (its runners ship Node 20); the github.com sandbox pins v7.0.1.
 
 ## Migrating from Atlantis
