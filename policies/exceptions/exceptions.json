@@ -1,0 +1,13 @@
+{
+  "exceptions": [
+    {
+      "rule": "PF003",
+      "unit": "aws/veritext/us-east-1/devops/acm/terragrunt.hcl",
+      "address": "",
+      "reason": "Example entry: one of the 12 units still on a local D:/ module source; repointing to git is tracked.",
+      "approved_by": "@Veritext/DevOps",
+      "ticket": "DEVOPS-0000",
+      "expires": "2027-01-31"
+    }
+  ]
+}

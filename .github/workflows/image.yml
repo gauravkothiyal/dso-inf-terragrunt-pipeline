@@ -1,0 +1,30 @@
+---
+# Sandbox: build the platform image and push it to GHCR on every push to main.
+name: image
+on:
+  push:
+    branches: [main]
+    paths: ["images/**", ".github/workflows/image.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: bash
+        env:
+          IMAGE: ghcr.io/gauravkothiyal/tg-pipeline
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GH_TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
+          docker build -t "${IMAGE}:main" -t "${IMAGE}:${GITHUB_SHA::12}" images/tg-pipeline
+          docker push "${IMAGE}:main"
+          docker push "${IMAGE}:${GITHUB_SHA::12}"

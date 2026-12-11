@@ -1,0 +1,34 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "disableBypassPermissionsMode": "disable",
+    "denyInsteadOfPrompting": true,
+    "deny": [
+      "Bash",
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "Task",
+      "mcp__*",
+      "Read(//proc/**)",
+      "Read(//sys/**)",
+      "Read(//etc/**)",
+      "Read(//root/**)",
+      "Read(~/**)",
+      "Read(//**/.terraform/**)",
+      "Read(//**/*.tfplan)",
+      "Read(//**/tfplan.json)",
+      "Read(//**/*.tfstate)",
+      "Read(//**/*.tfstate.backup)",
+      "Read(//**/plans-json/**)",
+      "Read(//**/plans/**)",
+      "Read(//**/secrets*.yaml)",
+      "Read(//**/secrets*.yml)",
+      "Read(//**/.env)",
+      "Read(//**/.git/**)"
+    ]
+  },
+  "allowManagedPermissionRulesOnly": true
+}

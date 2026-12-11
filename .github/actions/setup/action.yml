@@ -1,0 +1,46 @@
+name: tg-pipeline setup
+description: Locate the pipeline checkout, resolve config, install the pinned toolchain and assume the job's AWS role.
+inputs:
+  role:
+    description: Role ARN, or control:plan / control:pr; empty skips AWS auth.
+    required: false
+    default: ""
+  session_seconds:
+    required: false
+    default: "3600"
+  tools:
+    description: Install terraform/terragrunt/sops/opa.
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    # The runner fetched this whole repository at the pinned ref to run this action, so scripts and policies
+    # come from the same commit as the workflow, never from the consumer's checkout.
+    - name: Resolve pipeline root and config
+      shell: bash
+      run: |
+        set -euo pipefail
+        root="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
+        echo "PIPELINE_ROOT=${root}" >> "${GITHUB_ENV}"
+        echo "PIPELINE_CONFIG=${RUNNER_TEMP}/tg-pipeline.json" >> "${GITHUB_ENV}"
+        python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check pyyaml
+        python3 "${root}/scripts/lib/config.py" \
+          --defaults "${root}/config/defaults.yml" \
+          --consumer "${GITHUB_WORKSPACE}/.github/terragrunt-pipeline.yml" \
+          --out "${RUNNER_TEMP}/tg-pipeline.json"
+    - name: Install toolchain
+      if: inputs.tools == 'true'
+      shell: bash
+      run: bash "${PIPELINE_ROOT}/scripts/install-tools.sh" "${GITHUB_WORKSPACE}/mise.toml"
+    - name: AWS credentials
+      if: inputs.role != ''
+      shell: bash
+      env:
+        TG_ROLE: ${{ inputs.role }}
+        TG_SESSION_SECONDS: ${{ inputs.session_seconds }}
+      run: bash "${PIPELINE_ROOT}/scripts/aws-auth.sh" "${TG_ROLE}" "${TG_SESSION_SECONDS}"
+    - name: Module repository access
+      if: inputs.role != '' && inputs.tools == 'true'
+      shell: bash
+      run: bash "${PIPELINE_ROOT}/scripts/git-auth.sh"

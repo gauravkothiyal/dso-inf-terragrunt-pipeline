@@ -1,0 +1,481 @@
+---
+# Terragrunt plan -> policy -> Claude assessment -> approval -> deploy, for any repository laid out as
+# aws/<account>/<region|_global>/<env>/<unit>. Callers stay thin; everything that enforces lives here.
+#
+#   detect ─ plan-w0 ─ gate-w0 ─ deploy-w0 ─ plan-w1 ─ gate-w1 ─ deploy-w1 ─ plan-w2 ─ gate-w2 ─ deploy-w2 ─ finalize
+#
+# A wave holds units whose dependencies (inside this change) were deployed by an earlier wave, so every plan
+# is made against real dependency outputs. Each wave is a matrix of account x tier groups; a group's deploy
+# job sits behind the GitHub Environment for its tier (tg-selfserve / tg-protected / tg-platform).
+#
+# Every job runs in the platform image (images/tg-pipeline): pinned toolchain plus locked-down Claude Code.
+# Bump its tag in the same commit as the @vX.Y.Z action refs.
+#
+# Trust: AWS roles only trust tokens whose job_workflow_ref is THIS file at a release tag (docs/aws-iam),
+# so a caller cannot reach AWS by editing its own workflow or calling an older, weaker version.
+name: terragrunt
+
+on:
+  workflow_call:
+    inputs:
+      action:
+        description: auto (PR=plan, push=deploy) | plan | apply | destroy. Dispatch callers pass their choice.
+        type: string
+        default: auto
+      units:
+        description: Dispatch only. Unit paths separated by spaces, commas or newlines.
+        type: string
+        default: ""
+      include_dependents:
+        description: Also plan units that depend on the selected ones.
+        type: boolean
+        default: true
+      runner:
+        description: runs-on labels as a JSON array.
+        type: string
+        default: '["self-hosted","linux"]'
+
+permissions: {}
+
+jobs:
+  detect:
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 20
+    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      action: ${{ steps.mode.outputs.action }}
+      head_sha: ${{ steps.detect.outputs.head_sha }}
+      base_sha: ${{ steps.detect.outputs.base_sha }}
+      detect_json: ${{ steps.detect.outputs.detect_json }}
+      wave0: ${{ steps.detect.outputs.wave0 }}
+      wave1: ${{ steps.detect.outputs.wave1 }}
+      wave2: ${{ steps.detect.outputs.wave2 }}
+      has_w0: ${{ steps.detect.outputs.has_w0 }}
+      has_w1: ${{ steps.detect.outputs.has_w1 }}
+      has_w2: ${{ steps.detect.outputs.has_w2 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: mode
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REQUESTED: ${{ inputs.action }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          case "${EVENT}" in
+            pull_request) mode=pr ;;
+            workflow_dispatch) mode=dispatch ;;
+            push) mode=deploy ;;
+            *) echo "::error::unsupported trigger ${EVENT}"; exit 1 ;;
+          esac
+          action="${REQUESTED}"
+          if [ "${action}" = "auto" ]; then
+            case "${mode}" in pr) action=plan ;; deploy) action=apply ;; dispatch) action=plan ;; esac
+          fi
+          case "${mode}:${action}" in
+            pr:plan|deploy:apply|dispatch:plan|dispatch:apply|dispatch:destroy) ;;
+            *) echo "::error::action '${action}' is not allowed for ${mode}"; exit 1 ;;
+          esac
+          if [ "${action}" != "plan" ] && [ "${REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
+            echo "::error::${action} runs only from ${DEFAULT_BRANCH}; this run is on ${REF_NAME}"
+            exit 1
+          fi
+          echo "mode=${mode}" >> "${GITHUB_OUTPUT}"
+          echo "action=${action}" >> "${GITHUB_OUTPUT}"
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ github.event_name == 'pull_request' && 'control:pr' || 'control:plan' }}
+      - id: detect
+        shell: bash
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+          ACTION: ${{ steps.mode.outputs.action }}
+          UNITS: ${{ inputs.units }}
+          INCLUDE_DEPENDENTS: ${{ inputs.include_dependents }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: bash "${PIPELINE_ROOT}/scripts/detect.sh"
+
+  # ── wave 0 ─────────────────────────────────────────────────────────────────
+  plan-w0:
+    needs: detect
+    if: needs.detect.outputs.has_w0 == 'true'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 60
+    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.detect.outputs.wave0) }}
+    outputs:
+      h0: ${{ steps.plan.outputs.h0 }}
+      h1: ${{ steps.plan.outputs.h1 }}
+      h2: ${{ steps.plan.outputs.h2 }}
+      h3: ${{ steps.plan.outputs.h3 }}
+      h4: ${{ steps.plan.outputs.h4 }}
+      h5: ${{ steps.plan.outputs.h5 }}
+      h6: ${{ steps.plan.outputs.h6 }}
+      h7: ${{ steps.plan.outputs.h7 }}
+      c0: ${{ steps.plan.outputs.c0 }}
+      c1: ${{ steps.plan.outputs.c1 }}
+      c2: ${{ steps.plan.outputs.c2 }}
+      c3: ${{ steps.plan.outputs.c3 }}
+      c4: ${{ steps.plan.outputs.c4 }}
+      c5: ${{ steps.plan.outputs.c5 }}
+      c6: ${{ steps.plan.outputs.c6 }}
+      c7: ${{ steps.plan.outputs.c7 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.detect.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ matrix.plan_role }}
+      - id: plan
+        shell: bash
+        env:
+          GROUP: ${{ toJSON(matrix) }}
+          DETECT_JSON: ${{ needs.detect.outputs.detect_json }}
+          MODE: ${{ needs.detect.outputs.mode }}
+          ACTION: ${{ needs.detect.outputs.action }}
+          BASE_SHA: ${{ needs.detect.outputs.base_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash "${PIPELINE_ROOT}/scripts/tg-plan.sh"
+
+  gate-w0:
+    needs: [detect, plan-w0]
+    if: needs.detect.outputs.mode != 'pr' && needs.detect.outputs.action != 'plan'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.gate.outputs.matrix }}
+      any: ${{ steps.gate.outputs.any }}
+    steps:
+      - id: gate
+        shell: bash
+        env:
+          WAVE: ${{ needs.detect.outputs.wave0 }}
+          PLAN_OUT: ${{ toJSON(needs.plan-w0.outputs) }}
+        run: |
+          set -euo pipefail
+          # Only groups with changes reach a deploy job, so nobody is asked to approve a no-op.
+          m="$(jq -c --argjson p "${PLAN_OUT}" '{include: [.include[] | select($p["c\(.idx)"] == "true")]}' <<<"${WAVE}")"
+          echo "matrix=${m}" >> "${GITHUB_OUTPUT}"
+          echo "any=$(jq -r 'if (.include | length) > 0 then "true" else "false" end' <<<"${m}")" >> "${GITHUB_OUTPUT}"
+          jq -r '.include[] | "will deploy: \(.id) behind \(.github_environment)"' <<<"${m}"
+
+  deploy-w0:
+    needs: [detect, plan-w0, gate-w0]
+    if: needs.gate-w0.outputs.any == 'true'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 180
+    environment: ${{ matrix.github_environment }}
+    concurrency:
+      group: tg-deploy-${{ github.repository }}-${{ matrix.account }}-${{ matrix.tier }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate-w0.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.detect.outputs.head_sha }}
+          persist-credentials: false
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ matrix.apply_role }}
+          session_seconds: "7200"
+      - shell: bash
+        env:
+          GROUP: ${{ toJSON(matrix) }}
+          EXPECTED_SHA: ${{ needs.plan-w0.outputs[format('h{0}', matrix.idx)] }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash "${PIPELINE_ROOT}/scripts/tg-apply.sh"
+
+  # ── wave 1: planned only after wave 0 is deployed ──────────────────────────
+  plan-w1:
+    needs: [detect, plan-w0, gate-w0, deploy-w0]
+    if: >-
+      always() && needs.detect.outputs.has_w1 == 'true' && needs.plan-w0.result == 'success'
+      && needs.gate-w0.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.deploy-w0.result)
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 60
+    environment: tg-plan
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.detect.outputs.wave1) }}
+    outputs:
+      h0: ${{ steps.plan.outputs.h0 }}
+      h1: ${{ steps.plan.outputs.h1 }}
+      h2: ${{ steps.plan.outputs.h2 }}
+      h3: ${{ steps.plan.outputs.h3 }}
+      h4: ${{ steps.plan.outputs.h4 }}
+      h5: ${{ steps.plan.outputs.h5 }}
+      h6: ${{ steps.plan.outputs.h6 }}
+      h7: ${{ steps.plan.outputs.h7 }}
+      c0: ${{ steps.plan.outputs.c0 }}
+      c1: ${{ steps.plan.outputs.c1 }}
+      c2: ${{ steps.plan.outputs.c2 }}
+      c3: ${{ steps.plan.outputs.c3 }}
+      c4: ${{ steps.plan.outputs.c4 }}
+      c5: ${{ steps.plan.outputs.c5 }}
+      c6: ${{ steps.plan.outputs.c6 }}
+      c7: ${{ steps.plan.outputs.c7 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.detect.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ matrix.plan_role }}
+      - id: plan
+        shell: bash
+        env:
+          GROUP: ${{ toJSON(matrix) }}
+          DETECT_JSON: ${{ needs.detect.outputs.detect_json }}
+          MODE: ${{ needs.detect.outputs.mode }}
+          ACTION: ${{ needs.detect.outputs.action }}
+          BASE_SHA: ${{ needs.detect.outputs.base_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash "${PIPELINE_ROOT}/scripts/tg-plan.sh"
+
+  gate-w1:
+    needs: [detect, plan-w1]
+    if: always() && needs.plan-w1.result == 'success'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.gate.outputs.matrix }}
+      any: ${{ steps.gate.outputs.any }}
+    steps:
+      - id: gate
+        shell: bash
+        env:
+          WAVE: ${{ needs.detect.outputs.wave1 }}
+          PLAN_OUT: ${{ toJSON(needs.plan-w1.outputs) }}
+        run: |
+          set -euo pipefail
+          m="$(jq -c --argjson p "${PLAN_OUT}" '{include: [.include[] | select($p["c\(.idx)"] == "true")]}' <<<"${WAVE}")"
+          echo "matrix=${m}" >> "${GITHUB_OUTPUT}"
+          echo "any=$(jq -r 'if (.include | length) > 0 then "true" else "false" end' <<<"${m}")" >> "${GITHUB_OUTPUT}"
+
+  deploy-w1:
+    needs: [detect, plan-w1, gate-w1]
+    if: always() && needs.gate-w1.outputs.any == 'true'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 180
+    environment: ${{ matrix.github_environment }}
+    concurrency:
+      group: tg-deploy-${{ github.repository }}-${{ matrix.account }}-${{ matrix.tier }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate-w1.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.detect.outputs.head_sha }}
+          persist-credentials: false
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ matrix.apply_role }}
+          session_seconds: "7200"
+      - shell: bash
+        env:
+          GROUP: ${{ toJSON(matrix) }}
+          EXPECTED_SHA: ${{ needs.plan-w1.outputs[format('h{0}', matrix.idx)] }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash "${PIPELINE_ROOT}/scripts/tg-apply.sh"
+
+  # ── wave 2 ─────────────────────────────────────────────────────────────────
+  plan-w2:
+    needs: [detect, plan-w1, gate-w1, deploy-w1]
+    if: >-
+      always() && needs.detect.outputs.has_w2 == 'true' && needs.plan-w1.result == 'success'
+      && needs.gate-w1.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.deploy-w1.result)
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 60
+    environment: tg-plan
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.detect.outputs.wave2) }}
+    outputs:
+      h0: ${{ steps.plan.outputs.h0 }}
+      h1: ${{ steps.plan.outputs.h1 }}
+      h2: ${{ steps.plan.outputs.h2 }}
+      h3: ${{ steps.plan.outputs.h3 }}
+      h4: ${{ steps.plan.outputs.h4 }}
+      h5: ${{ steps.plan.outputs.h5 }}
+      h6: ${{ steps.plan.outputs.h6 }}
+      h7: ${{ steps.plan.outputs.h7 }}
+      c0: ${{ steps.plan.outputs.c0 }}
+      c1: ${{ steps.plan.outputs.c1 }}
+      c2: ${{ steps.plan.outputs.c2 }}
+      c3: ${{ steps.plan.outputs.c3 }}
+      c4: ${{ steps.plan.outputs.c4 }}
+      c5: ${{ steps.plan.outputs.c5 }}
+      c6: ${{ steps.plan.outputs.c6 }}
+      c7: ${{ steps.plan.outputs.c7 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.detect.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ matrix.plan_role }}
+      - id: plan
+        shell: bash
+        env:
+          GROUP: ${{ toJSON(matrix) }}
+          DETECT_JSON: ${{ needs.detect.outputs.detect_json }}
+          MODE: ${{ needs.detect.outputs.mode }}
+          ACTION: ${{ needs.detect.outputs.action }}
+          BASE_SHA: ${{ needs.detect.outputs.base_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash "${PIPELINE_ROOT}/scripts/tg-plan.sh"
+
+  gate-w2:
+    needs: [detect, plan-w2]
+    if: always() && needs.plan-w2.result == 'success'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.gate.outputs.matrix }}
+      any: ${{ steps.gate.outputs.any }}
+    steps:
+      - id: gate
+        shell: bash
+        env:
+          WAVE: ${{ needs.detect.outputs.wave2 }}
+          PLAN_OUT: ${{ toJSON(needs.plan-w2.outputs) }}
+        run: |
+          set -euo pipefail
+          m="$(jq -c --argjson p "${PLAN_OUT}" '{include: [.include[] | select($p["c\(.idx)"] == "true")]}' <<<"${WAVE}")"
+          echo "matrix=${m}" >> "${GITHUB_OUTPUT}"
+          echo "any=$(jq -r 'if (.include | length) > 0 then "true" else "false" end' <<<"${m}")" >> "${GITHUB_OUTPUT}"
+
+  deploy-w2:
+    needs: [detect, plan-w2, gate-w2]
+    if: always() && needs.gate-w2.outputs.any == 'true'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 180
+    environment: ${{ matrix.github_environment }}
+    concurrency:
+      group: tg-deploy-${{ github.repository }}-${{ matrix.account }}-${{ matrix.tier }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate-w2.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.detect.outputs.head_sha }}
+          persist-credentials: false
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ matrix.apply_role }}
+          session_seconds: "7200"
+      - shell: bash
+        env:
+          GROUP: ${{ toJSON(matrix) }}
+          EXPECTED_SHA: ${{ needs.plan-w2.outputs[format('h{0}', matrix.idx)] }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash "${PIPELINE_ROOT}/scripts/tg-apply.sh"
+
+  # ── record the run, advance the deploy marker ──────────────────────────────
+  finalize:
+    needs: [detect, plan-w0, gate-w0, deploy-w0, plan-w1, gate-w1, deploy-w1, plan-w2, gate-w2, deploy-w2]
+    if: always() && needs.detect.result != 'skipped'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    container:
+      image: ghcr.io/gauravkothiyal/tg-pipeline:main
+    timeout-minutes: 10
+    environment: ${{ github.event_name == 'pull_request' && 'tg-pr' || 'tg-plan' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.detect.outputs.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: gauravkothiyal/dso-inf-terragrunt-pipeline/.github/actions/setup@main
+        with:
+          role: ${{ github.event_name == 'pull_request' && 'control:pr' || 'control:plan' }}
+          tools: "false"
+      - shell: bash
+        env:
+          MODE: ${{ needs.detect.outputs.mode }}
+          ACTION: ${{ needs.detect.outputs.action }}
+          HEAD_SHA: ${{ needs.detect.outputs.head_sha }}
+          DETECT_JSON: ${{ needs.detect.outputs.detect_json }}
+          RESULTS: >-
+            {"detect":"${{ needs.detect.result }}",
+             "plan-w0":"${{ needs.plan-w0.result }}","gate-w0":"${{ needs.gate-w0.result }}","deploy-w0":"${{ needs.deploy-w0.result }}",
+             "plan-w1":"${{ needs.plan-w1.result }}","gate-w1":"${{ needs.gate-w1.result }}","deploy-w1":"${{ needs.deploy-w1.result }}",
+             "plan-w2":"${{ needs.plan-w2.result }}","gate-w2":"${{ needs.gate-w2.result }}","deploy-w2":"${{ needs.deploy-w2.result }}"}
+        run: bash "${PIPELINE_ROOT}/scripts/finalize.sh"

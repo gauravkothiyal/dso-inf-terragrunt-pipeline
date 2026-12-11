@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["risk", "recommendation", "summary", "units", "dependency_impact", "policy_commentary",
+               "checks_before_apply", "intent_mismatch", "files_read"],
+  "properties": {
+    "risk": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+    "recommendation": {"type": "string", "enum": ["proceed", "proceed_with_care", "needs_platform_review", "do_not_apply"]},
+    "summary": {"type": "string"},
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["unit", "risk", "what_changes", "concerns"],
+        "properties": {
+          "unit": {"type": "string"},
+          "risk": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+          "what_changes": {"type": "string"},
+          "concerns": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "dependency_impact": {"type": "array", "items": {"type": "string"}},
+    "policy_commentary": {"type": "array", "items": {"type": "string"}},
+    "checks_before_apply": {"type": "array", "items": {"type": "string"}},
+    "intent_mismatch": {"type": "array", "items": {"type": "string"}},
+    "files_read": {"type": "array", "items": {"type": "string"}}
+  }
+}
