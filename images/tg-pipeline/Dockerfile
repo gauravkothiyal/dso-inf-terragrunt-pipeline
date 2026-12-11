@@ -11,6 +11,7 @@ ARG TERRAGRUNT_VERSION=1.1.2
 ARG SOPS_VERSION=3.13.3
 ARG OPA_VERSION=1.4.2
 ARG GITLEAKS_VERSION=8.30.1
+ARG TRUFFLEHOG_VERSION=3.100.1
 ARG CHECKOV_VERSION=3.4.14
 ARG CLAUDE_CODE_VERSION=2.1.332
 ARG NODE_MAJOR=22
@@ -40,6 +41,9 @@ RUN set -x; cd /tmp \
  && curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" \
  && curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" | grep " gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz$" | sha256sum -c - \
  && tar -xzf "gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" gitleaks && install -m 0755 gitleaks /usr/local/bin/gitleaks \
+ && curl -fsSLO "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_linux_${TARGETARCH}.tar.gz" \
+ && curl -fsSL "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_checksums.txt" | grep " trufflehog_${TRUFFLEHOG_VERSION}_linux_${TARGETARCH}.tar.gz$" | sha256sum -c - \
+ && tar -xzf "trufflehog_${TRUFFLEHOG_VERSION}_linux_${TARGETARCH}.tar.gz" trufflehog && install -m 0755 trufflehog /usr/local/bin/trufflehog \
  && rm -rf /tmp/*
 
 COPY --from=awscli /usr/local/aws-cli /usr/local/aws-cli
@@ -72,4 +76,5 @@ RUN python3 -m venv /opt/checkov \
  && checkov --version
 
 RUN terraform version && terragrunt --version && sops --version && opa version && aws --version \
+ && gitleaks version && trufflehog --version \
  && claude --version && python3 -c 'import yaml'

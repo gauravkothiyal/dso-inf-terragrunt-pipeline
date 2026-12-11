@@ -10,9 +10,21 @@ command -v claude >/dev/null || { echo "claude is not in the image" >&2; exit 1;
 # The image's managed settings deny Bash, edits, web, plan files, state and secrets; refuse to run without them.
 [ -f /etc/claude-code/managed-settings.json ] || { echo "managed settings missing" >&2; exit 1; }
 mkdir -p /etc/claude-code/managed-settings.d
-jq -n --arg ws "${GITHUB_WORKSPACE}" --arg tg "${RUNNER_TEMP}/tg/review" \
-  '{permissions: {allow: [("Read(/" + $ws + "/**)"), ("Read(/" + $tg + "/**)"), "Glob", "Grep"]}}' \
+# Files the secret scan flagged are denied too, so their values never reach the model.
+FLAGGED="$(jq -c --arg ws "${GITHUB_WORKSPACE}" '[.[] | select(.file != "") | "Read(/" + $ws + "/" + .file + ")"] | unique' \
+  "${RUNNER_TEMP}/tg/review/secrets.json" 2>/dev/null || echo '[]')"
+jq -n --arg ws "${GITHUB_WORKSPACE}" --arg tg "${RUNNER_TEMP}/tg/review" --argjson deny "${FLAGGED}" \
+  '{permissions: {allow: [("Read(/" + $ws + "/**)"), ("Read(/" + $tg + "/**)"), "Glob", "Grep"], deny: $deny}}' \
   > /etc/claude-code/managed-settings.d/50-scope.json
+
+# Grep could still print a flagged file's lines, so those files leave the checkout while Claude runs.
+QUAR="${TMP}/quarantine"
+restore() { [ -d "${QUAR}" ] && (cd "${QUAR}" && find . -type f) | while read -r f; do mv "${QUAR}/${f}" "${GITHUB_WORKSPACE}/${f}"; done; rm -rf "${QUAR}"; }
+trap restore EXIT
+jq -r '.[] | select(.file != "") | .file' "${RUNNER_TEMP}/tg/review/secrets.json" 2>/dev/null | sort -u | while read -r f; do
+  [ -f "${GITHUB_WORKSPACE}/${f}" ] || continue
+  mkdir -p "${QUAR}/$(dirname "${f}")" && mv "${GITHUB_WORKSPACE}/${f}" "${QUAR}/${f}"
+done
 
 KEY="$(aws secretsmanager get-secret-value --secret-id "${CLAUDE_KEY_SECRET:?}" --query SecretString --output text)" \
   || { echo "cannot read ${CLAUDE_KEY_SECRET} from Secrets Manager" >&2; exit 1; }

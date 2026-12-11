@@ -40,4 +40,4 @@ jobs:
         with:
           name: plans
       - name: Apply
-        run: bash "${PIPELINE_ROOT}/scripts/6-apply.sh"
+        run: bash "${PIPELINE_ROOT}/scripts/8-apply.sh"

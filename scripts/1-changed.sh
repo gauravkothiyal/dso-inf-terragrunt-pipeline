@@ -31,7 +31,7 @@ for line in open(f"{out}/changed-files.txt"):
             changed.add(d)
         elif os.path.basename(path) == "terragrunt.hcl":
             deleted.add(os.path.dirname(path))   # the unit folder is gone
-        else:
+        elif path.endswith((".hcl", ".yaml", ".yml", ".json")):
             # A shared file (root.hcl, common.hcl, region.hcl, environment.hcl): every unit below it reads it.
             folder = os.path.dirname(path)
             changed.update(u for u in units if u.startswith(folder + "/"))

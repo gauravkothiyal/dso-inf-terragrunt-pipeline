@@ -1,5 +1,6 @@
 # Terragrunt plan + Claude review. A PR runs only this: two checks, plan and claude review.
-#   plan:          what changed -> Claude dependency check -> terragrunt plan -> OPA   (one step each, in this job)
+#   plan:          what changed -> secret scan -> Claude dependency check -> terragrunt plan -> OPA -> checkov
+#                  (one step each, in this job)
 #   claude review: Claude reads the plan, the OPA results and the code, and posts one comment on the PR
 # On main the caller runs apply.yml after this, which waits for approval and runs the plans saved here.
 # Nothing is stored outside Terraform state; files pass between jobs as 1-day run artifacts.
@@ -56,14 +57,22 @@ jobs:
           role: arn:aws:iam::${{ inputs.aws_account_id }}:role/tg-pipeline-${{ github.event_name == 'pull_request' && 'pr' || 'plan' }}
       - name: What changed
         run: bash "${PIPELINE_ROOT}/scripts/1-changed.sh"
+      - name: Secret scan (gitleaks, trufflehog)
+        run: bash "${PIPELINE_ROOT}/scripts/2-secrets.sh"
       - name: Claude dependency check
-        run: bash "${PIPELINE_ROOT}/scripts/2-deps.sh"
+        run: bash "${PIPELINE_ROOT}/scripts/3-deps.sh"
       - name: Terragrunt plan
         id: plan
-        run: bash "${PIPELINE_ROOT}/scripts/3-plan.sh"
+        run: bash "${PIPELINE_ROOT}/scripts/4-plan.sh"
       - name: OPA
         if: steps.plan.outputs.planned == 'true'
-        run: bash "${PIPELINE_ROOT}/scripts/4-opa.sh"
+        run: bash "${PIPELINE_ROOT}/scripts/5-opa.sh"
+      - name: checkov
+        if: steps.plan.outputs.planned == 'true'
+        run: bash "${PIPELINE_ROOT}/scripts/6-checkov.sh"
+      - name: Pack results for the review
+        if: always() && steps.plan.outputs.planned == 'true'
+        run: bash "${PIPELINE_ROOT}/scripts/handoff.sh"
       # Redacted digests, OPA results and the step reports, for the review job. No raw plans.
       - name: Hand the results to the review
         if: always() && steps.plan.outputs.planned == 'true'
@@ -81,10 +90,9 @@ jobs:
           path: .tg-plans.tgz
           retention-days: 1
           include-hidden-files: true
-      # Last, so a deny still hands everything to the review; a red plan check means apply won't run.
-      - name: OPA result
-        if: steps.plan.outputs.planned == 'true'
-        run: bash "${PIPELINE_ROOT}/scripts/4-opa.sh" --verdict
+      # Last, so a finding still reaches the review; a red plan check means apply won't run.
+      - name: Result (secrets, OPA)
+        run: bash "${PIPELINE_ROOT}/scripts/verdict.sh"
 
   review:
     name: claude review
@@ -113,4 +121,4 @@ jobs:
         with:
           name: review
       - name: Claude review
-        run: bash "${PIPELINE_ROOT}/scripts/5-review.sh"
+        run: bash "${PIPELINE_ROOT}/scripts/7-review.sh"

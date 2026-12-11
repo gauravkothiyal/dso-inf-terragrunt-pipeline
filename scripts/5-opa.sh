@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
-# Step 4: the platform OPA rules on each unit's plan. Writes results; `--verdict` fails the job on any deny.
+# Step 5: the platform OPA rules on each unit's plan. Records results; verdict.sh fails the job on a deny.
 source "${PIPELINE_ROOT:?}/scripts/lib.sh"
 P="${PIPELINE_ROOT}/policies"
-
-if [ "${1:-}" = "--verdict" ]; then
-  N="$(jq '[.[].deny[]] | length' "${REVIEW}/policy.json")"
-  [ "${N}" -eq 0 ] || die "OPA denied ${N} finding(s); see the plan job summary"
-  exit 0
-fi
 
 echo '[]' > "${REVIEW}/policy.json"
 for input in "${OUT}"/opa-inputs/*.json; do
@@ -26,20 +20,16 @@ for input in "${OUT}"/opa-inputs/*.json; do
   jq -r '.warn[] | "::warning::[\(.rule)] \(.msg)"' "${OUT}/opa-unit.json"
   jq -s '.[0] + [.[1]]' "${REVIEW}/policy.json" "${OUT}/opa-unit.json" > "${OUT}/p.json" && mv "${OUT}/p.json" "${REVIEW}/policy.json"
 done
-rm -rf "${OUT}/opa-inputs" "${OUT}/opa-raw.json"   # they hold raw plan JSON
+rm -f "${OUT}/opa-raw.json"
 
 {
-  echo "### 4. OPA"
+  echo "### 5. OPA"
   echo ""
   D="$(jq '[.[].deny[]] | length' "${REVIEW}/policy.json")"; W="$(jq '[.[].warn[]] | length' "${REVIEW}/policy.json")"
   if [ "${D}" -eq 0 ]; then echo "✅ No denials, ${W} warning(s)."; else echo "❌ ${D} denial(s), ${W} warning(s)."; fi
   echo ""
   jq -r '.[] | .unit as $u | (.deny[] | "- ❌ `\($u)` **\(.rule)** \(.msg)"), (.warn[] | "- ⚠️ `\($u)` \(.rule) \(.msg)")' "${REVIEW}/policy.json"
   echo ""
-} > "${OUT}/4-opa.md"
-summary < "${OUT}/4-opa.md"
-cat "${OUT}/4-opa.md"
-
-# Everything the review job needs, redacted: digests, unit configs, OPA results, the step reports.
-cp "${OUT}"/1-changed.md "${OUT}"/2-deps.md "${OUT}"/3-plan.md "${OUT}"/4-opa.md "${REVIEW}/"
-tar -czf .tg-review.tgz -C "${OUT}" review
+} > "${OUT}/5-opa.md"
+summary < "${OUT}/5-opa.md"
+cat "${OUT}/5-opa.md"

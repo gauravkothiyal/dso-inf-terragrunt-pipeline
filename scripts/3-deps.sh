@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Step 2: Claude decides which other units this change must plan. It can add units, never drop a changed one.
+# Step 3: Claude decides which other units this change must plan. It can add units, never drop a changed one.
 # If Claude is unavailable, every unit that depends on a changed one (from the graph) is planned instead.
 source "${PIPELINE_ROOT:?}/scripts/lib.sh"
 HERE="${PIPELINE_ROOT}/scripts/claude"
@@ -9,11 +9,14 @@ cp "${OUT}/changed-files.txt" "${OUT}/changed-units.txt" "${D}/"
 cp "${OUT}/changed-units.txt" "${OUT}/plan-units.txt"
 
 if [ ! -s "${OUT}/changed-units.txt" ]; then
-  echo "No unit changed; nothing to check." | tee "${OUT}/2-deps.md"
+  echo "No unit changed; nothing to check." | tee "${OUT}/3-deps.md"
   exit 0
 fi
 
-git diff "$(cat "${OUT}/base")" HEAD -- aws > "${OUT}/diff.full"
+# Files the secret scan flagged stay out of the diff Claude sees (run.sh also blocks reading them).
+EXCLUDES=()
+while read -r f; do [ -n "${f}" ] && EXCLUDES+=(":(exclude)${f}"); done < <(jq -r '.[].file' "${REVIEW}/secrets.json" | sort -u)
+git diff "$(cat "${OUT}/base")" HEAD -- aws "${EXCLUDES[@]}" > "${OUT}/diff.full"
 head -c 200000 "${OUT}/diff.full" > "${D}/diff.patch"
 
 # One graph per account folder, node paths rewritten to start at the repo root.
@@ -33,13 +36,13 @@ if bash "${HERE}/run.sh" "${HERE}/deps.md" "${HERE}/deps-schema.json" \
   done
   VERDICT="$(jq -r .verdict "${D}/deps.json")"
   {
-    echo "### 2. Claude dependency check"
+    echo "### 3. Claude dependency check"
     echo ""
     jq -r .summary "${D}/deps.json"
     echo ""
     jq -r '.plan[] | "- adds `\(.unit)`: \(.why)"' "${D}/deps.json"
     echo ""
-  } > "${OUT}/2-deps.md"
+  } > "${OUT}/3-deps.md"
 else
   warn "Claude dependency check unavailable; planning every unit the graph says depends on a changed one"
   python3 - "${D}/graph.dot" "${OUT}/changed-units.txt" >> "${OUT}/plan-units.txt" <<'EOF'
@@ -54,13 +57,13 @@ while todo:
 print("\n".join(sorted(seen)))
 EOF
   VERDICT=ok
-  printf '### 2. Claude dependency check\n\n_Unavailable; planned the changed units and everything the graph says depends on them._\n\n' > "${OUT}/2-deps.md"
+  printf '### 3. Claude dependency check\n\n_Unavailable; planned the changed units and everything the graph says depends on them._\n\n' > "${OUT}/3-deps.md"
 fi
 
 sort -u -o "${OUT}/plan-units.txt" "${OUT}/plan-units.txt"
-{ echo "**Units to plan:**"; echo ""; sed 's/.*/- `&`/' "${OUT}/plan-units.txt"; echo ""; } >> "${OUT}/2-deps.md"
-summary < "${OUT}/2-deps.md"
-cat "${OUT}/2-deps.md"
+{ echo "**Units to plan:**"; echo ""; sed 's/.*/- `&`/' "${OUT}/plan-units.txt"; echo ""; } >> "${OUT}/3-deps.md"
+summary < "${OUT}/3-deps.md"
+cat "${OUT}/3-deps.md"
 
 [ "${VERDICT}" = "split" ] && die "Claude: this change can't be planned in one run. Split it into two PRs (see the summary above)."
 exit 0

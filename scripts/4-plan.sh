@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Step 3: terragrunt plan for the units from step 2, one run --all per account folder.
+# Step 4: terragrunt plan for the units from step 2, one run --all per account folder.
 # Raw plans stay in $OUT/plans*; Claude only ever sees the redacted digest of each.
 source "${PIPELINE_ROOT:?}/scripts/lib.sh"
 PLANS="${OUT}/plans"; JSONS="${OUT}/plans-json"
@@ -23,11 +23,11 @@ done
 
 HAS_CHANGES=false
 {
-  echo "### 3. Plan"
+  echo "### 4. Plan"
   echo ""
   echo "| Unit | + | ~ | − | replace |"
   echo "|---|---|---|---|---|"
-} > "${OUT}/3-plan.md"
+} > "${OUT}/4-plan.md"
 for u in $(cat "${OUT}/plan-units.txt"); do
   acct="$(cut -d/ -f2 <<<"${u}")"; rel="${u#aws/${acct}/}"
   pj="${JSONS}/${acct}/${rel}/tfplan.json"
@@ -51,7 +51,7 @@ for u in $(cat "${OUT}/plan-units.txt"); do
   d="${REVIEW}/units/${u}/digest.json"
   jq -e '.no_changes' "${d}" >/dev/null || HAS_CHANGES=true
   printf '| `%s` | %s | %s | %s | %s |\n' "${u}" "$(jq .counts.create "${d}")" "$(jq .counts.update "${d}")" \
-    "$(jq .counts.delete "${d}")" "$(jq .counts.replace "${d}")" >> "${OUT}/3-plan.md"
+    "$(jq .counts.delete "${d}")" "$(jq .counts.replace "${d}")" >> "${OUT}/4-plan.md"
 done
 {
   echo ""
@@ -65,9 +65,9 @@ done
   echo ""
   echo "</details>"
   echo ""
-} >> "${OUT}/3-plan.md"
-summary < "${OUT}/3-plan.md"
-cat "${OUT}/3-plan.md"
+} >> "${OUT}/4-plan.md"
+summary < "${OUT}/4-plan.md"
+cat "${OUT}/4-plan.md"
 
 # Plans for the apply job: the saved plan files plus the provider lock files they were made with.
 if [ "${HAS_CHANGES}" = "true" ] && [ "${GITHUB_EVENT_NAME}" = "push" ]; then

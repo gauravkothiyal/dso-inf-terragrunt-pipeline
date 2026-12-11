@@ -11,7 +11,7 @@ def cell(text):
 
 
 def render(r):
-    lines = ["### 5. Claude review", "",
+    lines = ["### 7. Claude review", "",
              f"{ICON.get(r['risk'], '')} **Risk: {r['risk']}** · recommendation: `{r['recommendation']}`", "",
              r["summary"], ""]
     for title, key in (("Dependency impact", "dependency_impact"), ("Check before approving", "checks_before_apply"),
