@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy job for one group: fetch the sealed bundle, check it against the plan job's digest, run the saved plans.
-# Env: GROUP (matrix JSON), EXPECTED_SHA (needs.plan-wN.outputs.h<idx>).
+# Env: GROUP (matrix JSON), EXPECTED_SHA (needs.plan.outputs.h<idx>).
 set -euo pipefail
 source "${PIPELINE_ROOT:?}/scripts/lib/log.sh"
 enable_error_trap
@@ -60,10 +60,10 @@ terragrunt run --all \
   -- apply -input=false || RC=$?
 group_end
 
-APPROVERS="$("${PIPELINE_ROOT}/scripts/approvers.sh" 2>/dev/null || echo '[]')"
+APPROVERS="$(bash "${PIPELINE_ROOT}/scripts/approvers.sh" 2>/dev/null || echo '[]')"
 printf '%s' "${APPROVERS}" > "${OUT}/approvers.json"
 cp "${M}" "${OUT}/manifest.json"
-"${PIPELINE_ROOT}/scripts/evidence.sh" deploy "${GID}" "${RC}" || log_warn "deploy evidence upload failed"
+bash "${PIPELINE_ROOT}/scripts/evidence.sh" deploy "${GID}" "${RC}" || log_warn "deploy evidence upload failed"
 
 {
   echo "## Deploy — \`${GID}\`"

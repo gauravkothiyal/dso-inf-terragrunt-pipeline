@@ -23,39 +23,47 @@ come from Terragrunt and GitHub Enterprise:
 ## What a run does
 
 ```
-detect ─ plan-w0 ─ gate-w0 ─ deploy-w0 ─ plan-w1 ─ gate-w1 ─ deploy-w1 ─ plan-w2 ─ gate-w2 ─ deploy-w2 ─ finalize
+         ┌─ fmt ───────┐
+changes ─┼─ secrets ───┼─ resolve ─ plan ─ review ─ gate ─ deploy ─ finalize
+         └─ preflight ─┘
 ```
 
-1. **detect** diffs the change and maps every file to units:
+1. **changes** fixes the base and head commits every later job works from (PR base, the deploy marker, or the
+   push range) and lists the units changed directly:
    - A file inside a unit folder (`terragrunt.hcl`, `secrets.yaml`, policy `*.json`) maps to that unit.
    - `environment.hcl`, `region.hcl`, `common.hcl` and service files like `partner-best-match.hcl` map to
      every unit below them. Atlantis can't trace these files today.
    - Platform files (`root.hcl`, `.github/**`, `mise.toml`) escalate the whole run to the platform tier.
-
-   Before any terragrunt command parses anything, it runs the **preflight policy** on the changed file
-   contents. That's where `run_cmd`, hooks, local module sources, plaintext `secrets.yaml`, renamed units and
-   deleted units with live state are stopped. It then adds the units that depend on the changed ones
-   (`terragrunt dag graph`) and assigns **waves**: a unit goes one wave after the deepest changed unit it
-   depends on.
-2. **plan-wN**: one matrix job per account × tier group. Each job:
+2. **Checks**, in parallel, on file contents only (nothing is parsed yet):
+   - **fmt**: changed `.hcl` files pass `terragrunt hcl fmt --check`, changed `.tf` files `terraform fmt -check`.
+   - **secrets**: gitleaks over the new commits (SOPS ciphertext is allowlisted).
+   - **preflight**: OPA on the changed files. This stops `run_cmd`, hooks, local module sources, plaintext
+     `secrets.yaml`, renamed units and deleted units with live state.
+3. **resolve** runs only after all three pass, because `terragrunt dag graph` evaluates HCL. It adds the units
+   that depend on the changed ones, sets each unit's tier, and assigns **waves**: a unit goes one wave after
+   the deepest changed unit it depends on. This run handles wave 0.
+4. **plan**: one matrix leg per account × tier group. Each leg:
    - runs `terragrunt run --all --queue-strict-include ... -- plan`
-   - writes a redacted digest per unit
-   - renders each unit's config (module source, dependency mocks, tags)
+   - writes a redacted digest per unit and renders its config (module source, dependency mocks, tags)
    - evaluates OPA per unit
-   - asks Claude for an assessment
    - posts the report to the job summary (and to the PR)
    - seals plans and provider locks into an S3 bundle, and outputs the bundle's sha256
-3. **gate-wN** drops groups with no changes, so nobody is asked to approve a no-op.
-4. **deploy-wN** waits on the tier's GitHub Environment. After approval it:
+5. **review**: headless, read-only Claude Code over each group's redacted digest, config and policy results.
+   It adds its assessment to the summary and updates the PR comment. Only `assessment.block_on` makes it fail.
+6. **gate** drops groups with no changes, so nobody is asked to approve a no-op.
+7. **deploy** waits on the tier's GitHub Environment. After approval it:
    - downloads the bundle and checks its digest, its commit, its age and every plan file's hash
    - restores the provider locks
    - deploys the saved plans
    - records the approvers in the evidence
-5. **plan-w(N+1)** runs only after wave N is deployed, so it plans against real dependency outputs.
-6. **finalize** records the run and advances the deploy marker. The marker is the last commit whose waves
-   all succeeded, so a failed or cancelled run is picked up again by the next push.
+8. **finalize** records the run. Then either:
+   - **more waves:** it writes a chain ticket to S3 and starts a chained run (a `workflow_dispatch` of the
+     caller) for the next wave of the same commit, which now plans against real dependency outputs; or
+   - **done:** it advances the deploy marker. The marker is the last commit whose waves all succeeded, so a
+     failed or cancelled run is picked up again by the next push.
 
-PRs and `plan` dispatches put everything in one wave and never deploy.
+A chained run only starts with a matching ticket that only the pipeline's plan role can write, so a hand-made
+dispatch can't pass itself off as one. PRs and `plan` dispatches put everything in one wave and never deploy.
 
 ## Tiers and who approves
 
@@ -152,9 +160,12 @@ How it's contained:
      - `tg-plan` (deploy branch `main`)
      - `tg-selfserve` (deploy branch `main`)
      - `tg-protected` and `tg-platform` (DevOps reviewers, prevent self-review, deploy branch `main`, no admin bypass)
-   - add a branch ruleset on `main`: PR required, CODEOWNERS review, the `terragrunt / detect` and
-     `terragrunt / plan-w0` checks required
+   - add a branch ruleset on `main`: PR required, CODEOWNERS review, and these checks required:
+     `terragrunt / fmt`, `terragrunt / secrets`, `terragrunt / preflight`, `terragrunt / resolve`
 5. **Pin actions**: replace `actions/checkout@v4` with the commit SHA available on your GHES instance.
+6. **Caller workflow**: copy `consumer/.github/workflows/terragrunt.yml`. It needs `workflow_dispatch` with the
+   `chain_sha` / `chain_depth` inputs and `actions: write`, so finalize can start the next wave's run.
+   `actions/checkout@v4` stays on GHES 3.12 (its runners ship Node 20); the github.com sandbox pins v7.0.1.
 
 ## Migrating from Atlantis
 

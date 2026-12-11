@@ -10,6 +10,7 @@ ARG TERRAFORM_VERSION=1.15.8
 ARG TERRAGRUNT_VERSION=1.1.2
 ARG SOPS_VERSION=3.13.3
 ARG OPA_VERSION=1.4.2
+ARG GITLEAKS_VERSION=8.30.1
 ARG CLAUDE_CODE_VERSION=2.1.332
 ARG NODE_MAJOR=22
 ARG TARGETARCH=amd64
@@ -34,6 +35,10 @@ RUN set -x; cd /tmp \
  && curl -fsSLO "https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}/opa_linux_${TARGETARCH}_static" \
  && echo "$(curl -fsSL "https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}/opa_linux_${TARGETARCH}_static.sha256" | awk '{print $1}')  opa_linux_${TARGETARCH}_static" | sha256sum -c - \
  && install -m 0755 "opa_linux_${TARGETARCH}_static" /usr/local/bin/opa \
+ && GL_ARCH="$([ "${TARGETARCH}" = amd64 ] && echo x64 || echo "${TARGETARCH}")" \
+ && curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" \
+ && curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" | grep " gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz$" | sha256sum -c - \
+ && tar -xzf "gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" gitleaks && install -m 0755 gitleaks /usr/local/bin/gitleaks \
  && rm -rf /tmp/*
 
 COPY --from=awscli /usr/local/aws-cli /usr/local/aws-cli

@@ -1,0 +1,7 @@
+# gitleaks defaults, minus SOPS ciphertext (random-looking by design) and the sops metadata block.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "SOPS-encrypted values and metadata"
+regexes = ['''ENC\[AES256_GCM,data:[^\]]*\]''', '''(?i)"?(mac|enc|lastmodified|unencrypted_suffix)"?\s*[:=]''']

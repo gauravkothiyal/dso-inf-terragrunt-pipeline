@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# One plan group (wave x account x tier): plan -> digest -> policy -> Claude assessment -> sealed bundle in S3.
+# One plan group (account x tier): plan -> digest -> policy -> sealed bundle in S3; stages the review input.
 # Env: GROUP (matrix JSON), DETECT_JSON, MODE, ACTION.
 set -euo pipefail
 source "${PIPELINE_ROOT:?}/scripts/lib/log.sh"
+source "${PIPELINE_ROOT}/scripts/lib/changes.sh"
 enable_error_trap
 
 OUT="${RUNNER_TEMP:?}/tg"
@@ -79,7 +80,7 @@ for u in "${UNITS[@]}"; do
       plan: $plan[0],
       context: {mode: $mode, action: $action, destroy: ($action == "destroy")}
     }' > "${JSONS}/${rel//\//_}-input.json"
-  "${PIPELINE_ROOT}/scripts/policy.sh" "${JSONS}/${rel//\//_}-input.json" "${udir}/policy.json" "${u}"
+  bash "${PIPELINE_ROOT}/scripts/policy.sh" "${JSONS}/${rel//\//_}-input.json" "${udir}/policy.json" "${u}"
 
   changed="$(jq -r 'if .no_changes then "false" else "true" end' "${udir}/digest.json")"
   [ "${changed}" = "true" ] && ANY_CHANGES=true
@@ -124,21 +125,23 @@ REPORT="${OUT}/report.md"
   echo ""; echo "</details>"; echo ""
 } > "${REPORT}"
 
-# ── Claude review (headless Claude Code, read-only, in the platform image) ──
-ASSESS_RC=0
+# ── stage the Claude review input for the review job ────────────────────────
+# Only redacted digests, scrubbed config and policy results leave this job; the raw plan JSON never does.
+REVIEW_STAGED=false
 if [ "$(cfg '.assessment.enabled')" = "true" ] && cfg '.assessment.run_on[]' | grep -qx "${MODE}" && [ "${ANY_CHANGES}" = "true" ]; then
-  group_start "Claude review"
-  # Raw plan JSON carries decrypted secrets: it is gone before the agent starts, and the image denies plan files anyway.
   rm -rf "${JSONS}"
   REVIEW="${OUT}/review"
-  mkdir -p "${REVIEW}"
-  cp "${OUT}/group.json" "${OUT}/detect.json" "${OUT}/policy.json" "${OUT}/commits.txt" "${REVIEW}/"
-  # units/<path relative to aws/<account>>/{digest,config,policy}.json, as system.md describes.
   mkdir -p "${REVIEW}/units"
+  cp "${OUT}/group.json" "${OUT}/detect.json" "${OUT}/policy.json" "${OUT}/commits.txt" "${REPORT}" "${REVIEW}/"
+  # units/<path relative to aws/<account>>/{digest,config,policy}.json, as system.md describes.
   (cd "${UNITS_OUT}" && find . \( -name digest.json -o -name config.json -o -name policy.json \) -exec cp --parents {} "${REVIEW}/units/" \;)
-  bash "${PIPELINE_ROOT}/scripts/review/claude-review.sh" "${REVIEW}" "${OUT}/assessment.json" "${OUT}/assessment.md" || ASSESS_RC=$?
-  [ -f "${OUT}/assessment.md" ] && cat "${OUT}/assessment.md" >> "${REPORT}"
-  group_end
+  tar -C "${REVIEW}" -czf "${OUT}/review.tar.gz" .
+  aws s3 cp "${OUT}/review.tar.gz" "$(review_input_uri "${GID}")" --region "$(cfg '.artifacts.region')" \
+    --sse aws:kms --sse-kms-key-id "$(cfg '.artifacts.kms_key_id')" --only-show-errors
+  rm -f "${OUT}/review.tar.gz"
+  REVIEW_STAGED=true
+  echo "" >> "${REPORT}"
+  echo "_Claude review: running in the **review** job; this comment updates when it finishes._" >> "${REPORT}"
 fi
 summary_file "${REPORT}"
 
@@ -166,11 +169,10 @@ if [ "${MODE}" != "pr" ] && [ "${ACTION}" != "plan" ] && [ "${DENY}" -eq 0 ]; th
 fi
 
 # Plan-phase evidence goes to S3 even for PRs, so audits see what was proposed as well as what shipped.
-"${PIPELINE_ROOT}/scripts/evidence.sh" plan "${GID}" || log_warn "plan evidence upload failed"
+bash "${PIPELINE_ROOT}/scripts/evidence.sh" plan "${GID}" || log_warn "plan evidence upload failed"
 
 if [ "${MODE}" = "pr" ] && [ -n "${PR_NUMBER:-}" ]; then
-  "${PIPELINE_ROOT}/scripts/pr-comment.sh" "${PR_NUMBER}" "tg-pipeline:${GID}" "${REPORT}" || log_warn "could not post the PR comment"
+  bash "${PIPELINE_ROOT}/scripts/pr-comment.sh" "${PR_NUMBER}" "tg-pipeline:${GID}" "${REPORT}" || log_warn "could not post the PR comment"
 fi
 
 [ "${DENY}" -eq 0 ] || die "${DENY} policy denial(s) in ${GID}"
-[ "${ASSESS_RC}" -ne 3 ] || die "Claude assessment block_on threshold reached for ${GID}"

@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Tools
@@ -55,5 +55,5 @@ jobs:
           set -euo pipefail
           refs="$(grep -ohE 'dso-inf-terragrunt-pipeline/[^@]+@[^ ]+' .github/workflows/terragrunt.yml | sed 's/.*@//' | sort -u)"
           [ "$(wc -l <<<"${refs}")" -eq 1 ] || { echo "::error::mixed pipeline refs: ${refs}"; exit 1; }
-          imgs="$(grep -ohE 'tg-pipeline:[^ ]+' .github/workflows/terragrunt.yml | sed 's/.*://' | sort -u)"
+          imgs="$(grep -ohE 'image: [^ ]+' .github/workflows/terragrunt.yml | sed 's/.*://' | sort -u)"
           [ "${imgs}" = "${refs}" ] || { echo "::error::image tag (${imgs}) must match the action ref (${refs})"; exit 1; }
