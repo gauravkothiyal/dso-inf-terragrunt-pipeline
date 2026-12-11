@@ -11,7 +11,7 @@ A PR shows two checks. Neither is required to merge.
 | **plan** | What changed (git diff → units) → Claude dependency check → `terragrunt plan` → OPA |
 | **claude review** | Claude reads the plan, the OPA results and the code, then posts one PR comment with every step's report |
 
-A merge to main runs both checks again, then a third job. It waits for approval in the GitHub Environment `tg-protected`, then runs the exact plans the plan job saved.
+A merge to main runs both again, then apply.yml (a separate workflow, so PRs never show it). It waits for approval in the GitHub Environment `tg-protected`, then runs the exact plans the plan job saved.
 
 - **Claude dependency check:** Claude reads the diff and `terragrunt dag graph`, then adds the units that must be planned with the change:
   - dependents that use changed outputs;
@@ -26,13 +26,14 @@ A merge to main runs both checks again, then a third job. It waits for approval 
 ## Files
 
 ```
-.github/workflows/terragrunt.yml   the workflow (plan, claude review, deploy)
+.github/workflows/terragrunt.yml   plan + claude review (PR and main)
+.github/workflows/apply.yml        approval + deploy (main only)
 .github/actions/setup              PIPELINE_ROOT + AWS credentials from GitHub OIDC
 scripts/1-changed.sh … 6-apply.sh  one script per step
 scripts/claude/                    prompts, output schemas, the claude runner, the markdown renderer
 policies/                          OPA rules; config/policy-data.json holds their settings
 images/tg-pipeline                 the container image every job runs in (built by image.yml)
-caller.yml                         the workflow to put in the infra repo
+callers/                           the two workflows to put in the infra repo (PR, main)
 ```
 
 ## AWS
@@ -43,6 +44,6 @@ The jobs assume three IAM roles, each trusting its own GitHub Environment:
 |---|---|---|
 | `tg-pipeline-pr` | plan and review jobs on a PR | `tg-pr` |
 | `tg-pipeline-plan` | plan and review jobs on main | `tg-plan` |
-| `tg-pipeline-protected` | the deploy job | `tg-protected` |
+| `tg-pipeline-protected` | apply.yml only | `tg-protected` |
 
 The Claude API key is read from the Secrets Manager secret `tg-pipeline/anthropic-api-key`.
